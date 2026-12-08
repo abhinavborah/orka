@@ -90,9 +90,16 @@ pub(crate) fn installed(tool: &str) -> Result<Vec<PathBuf>> {
     Ok(candidates
         .into_iter()
         .filter(|p| {
-            use std::os::unix::fs::PermissionsExt;
-            fs::metadata(p)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::metadata(p)
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                fs::metadata(p).is_ok_and(|meta| meta.is_file())
+            }
         })
         .filter(|p| seen.insert(p.clone()))
         .collect())
