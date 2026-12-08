@@ -23,6 +23,8 @@ mod handoffs;
 mod history;
 mod inbox;
 mod indexer;
+#[cfg(target_os = "linux")]
+mod linux_platform;
 mod local_resources;
 mod main_window;
 mod memory_context;
