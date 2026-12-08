@@ -1547,6 +1547,7 @@ function WorkspaceApp({
                 !(listPage && !selected) && (
                   <FolderConnectionPrompt
                     projectName={projectLabel(selectedProject)}
+                    platform={state.platform}
                     busy={busy}
                     repositories={connect.repositories}
                     onConnect={connect.onConnect}
