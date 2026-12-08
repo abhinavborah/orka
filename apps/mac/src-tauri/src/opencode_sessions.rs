@@ -2,13 +2,15 @@
 //! OpenCode's `session list` and `session export` commands, then mirrors each
 //! export as one JSONL snapshot that the session indexer reads like a file
 //! transcript. Orka never writes OpenCode's data.
-use crate::db::{self, Result};
+use crate::{
+    compat,
+    db::{self, Result},
+};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     io::Read,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
@@ -76,36 +78,44 @@ fn first_supported(candidates: Vec<PathBuf>) -> Option<PathBuf> {
 /// answer is cached until the executable is replaced or changed.
 fn supported(binary: &Path) -> bool {
     static CHECKED: Mutex<Option<HashMap<PathBuf, (Value, bool)>>> = Mutex::new(None);
-    let state = fs::metadata(binary)
-        .map(|meta| {
-            use std::os::unix::fs::MetadataExt;
-            json!([
-                meta.ino(),
-                meta.len(),
-                meta.mtime(),
-                meta.mtime_nsec(),
-                meta.ctime(),
-                meta.ctime_nsec()
-            ])
-        })
-        .unwrap_or(Value::Null);
+    let state = fs::metadata(binary).ok().and_then(|meta| {
+        let identity = compat::path_identity(binary, &meta).ok()?;
+        let modified = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        Some(json!([
+            identity,
+            meta.len(),
+            modified,
+            compat::meta_ctime(&meta)
+        ]))
+    });
     let cached = CHECKED.lock().ok().and_then(|checked| {
         checked
             .as_ref()?
             .get(binary)
-            .filter(|(seen, _)| *seen == state)
+            .filter(|(seen, _)| Some(seen) == state.as_ref())
             .map(|(_, ok)| *ok)
     });
     if let Some(ok) = cached {
         return ok;
     }
     // A launch that fails or times out is checked again next time.
-    let Ok(help) = run(binary, Path::new("/"), &["--help"]) else {
+    #[cfg(unix)]
+    let cwd = Path::new("/");
+    #[cfg(windows)]
+    let Some(cwd) = binary.parent() else {
+        return false;
+    };
+    let Ok(help) = run(binary, cwd, &["--help"]) else {
         return false;
     };
     let help = String::from_utf8_lossy(&help);
     let ok = help.contains("--session") && help.contains("--standalone");
-    if let Ok(mut checked) = CHECKED.lock() {
+    if let (Some(state), Ok(mut checked)) = (state, CHECKED.lock()) {
         checked
             .get_or_insert_with(HashMap::new)
             .insert(binary.to_path_buf(), (state, ok));
@@ -218,7 +228,7 @@ pub(crate) fn mirror(directory: &Path, records: &[Value]) -> Result<PathBuf> {
     }
     let path = directory.join(format!("{id}.jsonl"));
     db::atomic(&path, &crate::native::encode(records))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    compat::set_permissions_owner_rw(&path)?;
     Ok(path)
 }
 
@@ -227,7 +237,7 @@ fn ensure_directory(directory: &Path) -> Result<()> {
         return Err("OpenCode session mirror is not a folder".into());
     }
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+    compat::set_permissions_owner_rwx(directory)
 }
 
 /// Bring the mirror up to date for OpenCode sessions started under `root`.
@@ -484,7 +494,16 @@ pub(crate) fn fork(db: &rusqlite::Connection, project: &Value, resource: &Value)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
+    const TEST_CWD: &str = if cfg!(windows) {
+        "C:/work/app"
+    } else {
+        "/work/app"
+    };
+
+    #[cfg(unix)]
     fn fake_cli(directory: &Path, name: &str, help: &str) -> PathBuf {
         let path = directory.join(name);
         fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' '{help}'\n")).unwrap();
@@ -492,6 +511,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_opencode_installer_copy_and_path_are_searched_before_package_manager_folders() {
         let _lock = crate::tests::SERIAL
@@ -528,6 +548,7 @@ mod tests {
         assert_eq!(first_supported(found), Some(current));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_older_opencode_earlier_in_the_search_does_not_hide_a_supported_one() {
         let directory = tempfile::tempdir().unwrap();
@@ -575,7 +596,7 @@ mod tests {
 
     fn export() -> Value {
         json!({
-            "info": {"id": "ses_abc123", "title": "Fix login", "location": {"directory": "/work/app"}, "time": {"updated": 2}},
+            "info": {"id": "ses_abc123", "title": "Fix login", "location": {"directory": TEST_CWD}, "time": {"updated": 2}},
             "messages": [
                 {"id": "msg_1", "type": "synthetic", "text": "Goal set"},
                 {"id": "msg_2", "type": "user", "text": "Fix the login form"},
@@ -589,12 +610,12 @@ mod tests {
     fn exports_become_snapshot_records() {
         let records = records(&export()).unwrap();
         assert_eq!(records[0]["type"], "opencode.session");
-        assert_eq!(records[0]["cwd"], "/work/app");
+        assert_eq!(records[0]["cwd"], TEST_CWD);
         assert_eq!(records[1]["message"]["id"], "msg_1");
         let (id, cwd, title) = crate::native::session_info("opencode", &records).unwrap();
         assert_eq!(
             (id.as_str(), cwd, title.as_str()),
-            ("ses_abc123", PathBuf::from("/work/app"), "Fix login")
+            ("ses_abc123", PathBuf::from(TEST_CWD), "Fix login")
         );
         let messages = crate::session_presentation::conversation_messages(&records);
         let shown: Vec<_> = messages.iter().map(|m| (m.role, m.text.as_str())).collect();
@@ -611,7 +632,7 @@ mod tests {
         let mut relative = export();
         relative["info"]["location"]["directory"] = json!("work/app");
         let mut parent = export();
-        parent["info"]["location"]["directory"] = json!("/work/../app");
+        parent["info"]["location"]["directory"] = json!(Path::new(TEST_CWD).join("../app"));
         let mut id = export();
         id["info"]["id"] = json!("../ses_x");
         let mut untyped = export();
@@ -630,12 +651,13 @@ mod tests {
         let records = records(&export()).unwrap();
         let path = mirror(directory.path(), &records).unwrap();
         assert_eq!(path, directory.path().join("ses_abc123.jsonl"));
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
         assert_eq!(mirrored_update(&path), Some(json!(2)));
-        assert_eq!(mirrored_cwd(&path), Some(PathBuf::from("/work/app")));
+        assert_eq!(mirrored_cwd(&path), Some(PathBuf::from(TEST_CWD)));
         let bytes = fs::read(&path).unwrap();
         assert_eq!(crate::native::complete_records(&bytes).unwrap(), records);
     }

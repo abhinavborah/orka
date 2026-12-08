@@ -4,6 +4,7 @@
 //! as one JSONL snapshot the session indexer reads like a file transcript.
 //! Mirrors are readable and shareable; they cannot be resumed in Antigravity.
 use crate::{
+    compat,
     db::{self, Result},
     scan_cache::FileStamp,
 };
@@ -12,7 +13,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::Read,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -52,23 +52,51 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
 
 fn database_stamp(path: &Path) -> Result<Option<FileStamp>> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) => FileStamp::from_metadata(&metadata)
-            .map(Some)
-            .ok_or_else(|| "Antigravity data is not a regular file".into()),
+        Ok(metadata) => {
+            let stamp = regular_file_stamp(&metadata)?;
+            #[cfg(windows)]
+            let stamp = stamp_with_identity(stamp, compat::path_identity(path, &metadata))?;
+            Ok(Some(stamp))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
 
+fn regular_file_stamp(metadata: &fs::Metadata) -> Result<FileStamp> {
+    FileStamp::from_metadata(metadata)
+        .ok_or_else(|| "Antigravity data is not a regular file".into())
+}
+
+#[cfg(windows)]
+fn stamp_with_identity(
+    mut stamp: FileStamp,
+    identity: std::io::Result<(u64, u64)>,
+) -> Result<FileStamp> {
+    (stamp.device, stamp.inode) = identity.map_err(|error| error.to_string())?;
+    Ok(stamp)
+}
+
 fn open_database_file(source: &Path, stamp: &FileStamp) -> Result<fs::File> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(source)
-        .map_err(|e| e.to_string())?;
-    if FileStamp::from_metadata(&file.metadata().map_err(|e| e.to_string())?).as_ref()
-        != Some(stamp)
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(source).map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    let opened = regular_file_stamp(&metadata)?;
+    #[cfg(windows)]
+    let opened = stamp_with_identity(opened, compat::opened_identity(&file, &metadata))?;
+    if &opened != stamp {
         return Err("Antigravity data changed while preparing a read".into());
     }
     Ok(file)
@@ -111,9 +139,16 @@ fn read_only(path: &Path) -> Result<(tempfile::TempDir, rusqlite::Connection)> {
     if let Some(journal_stamp) = &journal_stamp {
         check_rollback_journal(&journal, journal_stamp)?;
     }
-    let staging = tempfile::tempdir().map_err(|e| e.to_string())?;
-    fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))
-        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let staging = {
+        // Keep copies and SQLite sidecars under the Windows user's profile ACL.
+        let root = dirs::data_local_dir().ok_or("Application data unavailable")?;
+        tempfile::tempdir_in(root)
+    };
+    #[cfg(not(windows))]
+    let staging = tempfile::tempdir();
+    let staging = staging.map_err(|error| error.to_string())?;
+    compat::set_permissions_owner_rwx(staging.path())?;
     let snapshot = staging.path().join("conversation.db");
     copy_database_file(path, &snapshot, &stamp)?;
     if let Some(wal_stamp) = &wal_stamp {
@@ -418,11 +453,17 @@ fn mirrored_cwd(path: &Path) -> Option<PathBuf> {
 }
 
 fn ensure_directory(directory: &Path) -> Result<()> {
-    if fs::symlink_metadata(directory).is_ok_and(|meta| !meta.is_dir()) {
-        return Err("Antigravity conversation mirror is not a folder".into());
+    if let Ok(metadata) = fs::symlink_metadata(directory) {
+        if !metadata.is_dir() {
+            return Err("Antigravity conversation mirror is not a folder".into());
+        }
+        #[cfg(windows)]
+        if crate::windows_platform::is_reparse_point(&metadata) {
+            return Err("Antigravity conversation mirror cannot use a reparse point".into());
+        }
     }
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+    compat::set_permissions_owner_rwx(directory)
 }
 
 /// Bring the mirror up to date for conversations whose workspace `relevant`
@@ -454,8 +495,7 @@ pub(crate) fn refresh(db: &rusqlite::Connection, relevant: &dyn Fn(&Path) -> boo
         match records(conversation) {
             Ok(records) => {
                 db::atomic(&path, &crate::native::encode(&records))?;
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-                    .map_err(|e| e.to_string())?;
+                compat::set_permissions_owner_rw(&path)?;
                 db::set(db, &key, &state)?;
             }
             Err(error) => failures.push(format!("{}: {error}", conversation.id)),
@@ -492,6 +532,7 @@ pub(crate) fn refresh(db: &rusqlite::Connection, relevant: &dyn Fn(&Path) -> boo
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn read_only_includes_committed_wal_without_creating_provider_sidecars() {
@@ -540,6 +581,25 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(index, 9);
         assert_eq!(fs::read(journal).unwrap(), before);
+    }
+
+    #[test]
+    fn read_only_rejects_a_replaced_source_with_the_same_length_and_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.db");
+        let replacement = dir.path().join("replacement.db");
+        fs::write(&path, b"first").unwrap();
+        let stamp = database_stamp(&path).unwrap().unwrap();
+
+        let mut file = fs::File::create(&replacement).unwrap();
+        file.write_all(b"other").unwrap();
+        file.set_modified(fs::metadata(&path).unwrap().modified().unwrap())
+            .unwrap();
+        drop(file);
+        fs::remove_file(&path).unwrap();
+        fs::rename(&replacement, &path).unwrap();
+
+        assert!(open_database_file(&path, &stamp).is_err());
     }
 
     fn varint(mut value: u64, out: &mut Vec<u8>) {
@@ -676,17 +736,31 @@ pub(crate) mod tests {
 
     #[test]
     fn workspaces_come_from_file_uris() {
+        let volume = if cfg!(windows) { "/C:" } else { "" };
+        let native_volume = volume.trim_start_matches('/');
         assert_eq!(
-            workspace(r#"["file:///Users/me/My%20App"]"#, None),
-            Some(PathBuf::from("/Users/me/My App"))
+            workspace(
+                &json!([format!("file://{volume}/Users/me/My%20App")]).to_string(),
+                None
+            ),
+            Some(PathBuf::from(format!("{native_volume}/Users/me/My App")))
         );
-        let raw = message(&[(9, message(&[(1, b"file:///work/app".to_vec())]))]);
-        assert_eq!(workspace("", Some(&raw)), Some(PathBuf::from("/work/app")));
+        let raw = message(&[(
+            9,
+            message(&[(1, format!("file://{volume}/work/app").into_bytes())]),
+        )]);
+        assert_eq!(
+            workspace("", Some(&raw)),
+            Some(PathBuf::from(format!("{native_volume}/work/app")))
+        );
         assert_eq!(workspace(r#"["https://example.com/x"]"#, None), None);
         // URIs resolve to the folder they name.
         assert_eq!(
-            workspace(r#"["file:///work/../etc"]"#, None),
-            Some(PathBuf::from("/etc"))
+            workspace(
+                &json!([format!("file://{volume}/work/../etc")]).to_string(),
+                None
+            ),
+            Some(PathBuf::from(format!("{native_volume}/etc")))
         );
         assert_eq!(workspace("[]", None), None);
     }
