@@ -167,12 +167,14 @@ export function InboxReplyComposer({
   imagesSupported: boolean;
   disabled: boolean;
 }) {
+  const shortcuts = useId();
   const [draft, setDraft] = useState("");
   const [validation, setValidation] = useState<string>();
   const [busy, setBusy] = useState(false);
   const selection = useInboxImageSelection();
   const input = useRef<HTMLTextAreaElement>(null);
   const form = useRef<HTMLFormElement>(null);
+  const send = useRef<HTMLButtonElement>(null);
   const attempted = useRef<{ payload: string; id: string } | null>(null);
   const submitting = useRef(false);
   const reply = useReplyToInboxMessage(account, messageId);
@@ -239,12 +241,28 @@ export function InboxReplyComposer({
       <Textarea
         ref={input}
         aria-label="Write a reply"
+        aria-describedby={shortcuts}
         placeholder="Write a reply…"
         value={draft}
         rows={2}
         size="sm"
         readOnly={locked}
         error={validation ?? sendError}
+        onKeyDown={(event) => {
+          const composing =
+            event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+          if (
+            event.key !== "Enter" ||
+            event.shiftKey ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            composing
+          )
+            return;
+          event.preventDefault();
+          if (!event.repeat) send.current?.click();
+        }}
         onChange={(event) => {
           setDraft(event.target.value);
           if (validation) setValidation(undefined);
@@ -261,14 +279,20 @@ export function InboxReplyComposer({
             }}
           />
         )}
-        <Button
-          size="sm"
-          variant="primary"
-          type="submit"
-          disabled={!body || locked}
-        >
-          {busy ? "Sending…" : "Send reply"}
-        </Button>
+        <div className="inbox-reply-send">
+          <p id={shortcuts} className="inbox-reply-shortcuts">
+            Enter sends · Shift+Enter adds a line
+          </p>
+          <Button
+            ref={send}
+            size="sm"
+            variant="primary"
+            type="submit"
+            disabled={!body || locked}
+          >
+            {busy ? "Sending…" : sendError ? "Retry reply" : "Send reply"}
+          </Button>
+        </div>
       </div>
     </form>
   );
