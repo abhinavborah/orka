@@ -152,6 +152,71 @@ const states: Record<string, State> = {
       return dialog;
     },
   },
+  "browser handoff: service needs an update": {
+    kind: "error",
+    open: async (page) => {
+      await resourceLibraryFixture(page, {
+        browserHandoffs: true,
+        antigravitySession: true,
+      });
+      await page.evaluate(() => {
+        const host = window as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (
+              command: string,
+              args?: Record<string, unknown>,
+            ) => Promise<unknown>;
+          };
+        };
+        const original = host.__TAURI_INTERNALS__.invoke;
+        host.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+          if (command === "handoff_candidates")
+            return {
+              session: {
+                id: args.sessionId,
+                title: "Fixture conversation",
+                source: "antigravity",
+                messageCount: 2,
+                toolCallCount: 0,
+              },
+              sessionSnapshot: {
+                snapshotHash: "candidate-hash",
+                title: "Fixture conversation",
+              },
+              memories: [],
+            };
+          if (command === "create_handoff")
+            throw {
+              kind: "general",
+              message:
+                "This Orka service doesn’t support browser handoffs from Antigravity sessions yet. Update the service and try again.",
+              preserveRequestId: false,
+            };
+          return original(command, args);
+        };
+      });
+      await page.getByRole("button", { name: /^Sessions/ }).click();
+      await page
+        .getByRole("table")
+        .locator("tbody tr")
+        .filter({
+          has: page.getByRole("button", {
+            name: "Fixture conversation",
+            exact: true,
+          }),
+        })
+        .click({ button: "right", position: { x: 8, y: 8 } });
+      await page
+        .getByRole("menuitem", { name: "Share handoff link…", exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Share handoff link" });
+      await dialog.getByRole("button", { name: "Create handoff link" }).click();
+      await expect(dialog.getByRole("alert")).toContainText(
+        "Update the service and try again.",
+      );
+      return dialog;
+    },
+  },
   "connector: approval": {
     kind: "dialog",
     trapFocus: true,
@@ -841,6 +906,71 @@ const states: Record<string, State> = {
       await page.getByRole("menuitem", { name: "Save as Only me…" }).click();
       const dialog = page.getByRole("dialog", { name: "Save as Only me" });
       await expect(dialog.getByText(/before compression/)).toBeVisible();
+      return dialog;
+    },
+  },
+  "save as Only me: OpenCode session": {
+    kind: "dialog",
+    trapFocus: true,
+    opener: (page) => actions(page, "Private OpenCode session"),
+    open: async (page) => {
+      await resourceLibraryFixture(page, {
+        privateCloud: true,
+        openCodeSession: true,
+      });
+      await page.getByRole("button", { name: /^Sessions/ }).click();
+      await actions(page, "Private OpenCode session").click();
+      await page
+        .getByRole("menuitem", { name: "Save as Only me…", exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Save as Only me" });
+      await expect(
+        dialog.getByText(
+          "Copies don’t include tool calls from OpenCode sessions.",
+        ),
+      ).toBeVisible();
+      return dialog;
+    },
+  },
+  "save as Only me: service needs an update": {
+    kind: "error",
+    open: async (page) => {
+      await resourceLibraryFixture(page, {
+        privateCloud: true,
+        privateCloudOutdated: true,
+        openCodeSession: true,
+      });
+      await page.getByRole("button", { name: /^Sessions/ }).click();
+      await actions(page, "Private OpenCode session").click();
+      await page
+        .getByRole("menuitem", { name: "Save as Only me…", exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Save as Only me" });
+      await expect(dialog.getByRole("alert")).toContainText(
+        "Update the service and try again.",
+      );
+      return dialog;
+    },
+  },
+  "save as Only me: save failed": {
+    kind: "error",
+    open: async (page) => {
+      await resourceLibraryFixture(page, {
+        privateCloud: true,
+        privateCloudSaveFails: true,
+      });
+      await page.getByRole("button", { name: /^Sessions/ }).click();
+      await actions(page, "Private session notes").click();
+      await page
+        .getByRole("menuitem", { name: "Save as Only me…", exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Save as Only me" });
+      await dialog
+        .getByRole("button", { name: "Save as Only me", exact: true })
+        .click();
+      await expect(dialog.getByRole("alert")).toContainText(
+        "Review the updated copy before saving.",
+      );
       return dialog;
     },
   },

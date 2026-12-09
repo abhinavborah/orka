@@ -18,6 +18,7 @@ import { Button } from "../ui/button.js";
 import { Icon } from "../ui/icon.js";
 import { Modal } from "../ui/modal.js";
 import { invoke } from "../platform/product-command.js";
+import { readsToolCalls } from "../projects/source-label.js";
 import { fileSize } from "./share-dialog.js";
 import { Switch } from "../ui/switch.js";
 import { TextField } from "../ui/text-field.js";
@@ -710,9 +711,9 @@ export function BrowserHandoffDialog({
   };
 
   const sessionTitle = candidates?.session.title || resource.title;
-  const sessionSource = handoffSourceLabel(
-    candidates?.session.source ?? resource.source,
-  );
+  const source = candidates?.session.source ?? resource.source;
+  const sessionSource = handoffSourceLabel(source);
+  const toolCallsRead = readsToolCalls(resource.source);
   const expiresLabel = formatHandoffDate(receipt?.expiresAt);
 
   const footer = showReceipt ? (
@@ -833,13 +834,13 @@ export function BrowserHandoffDialog({
                   candidates.session.messageCount,
                   "message",
                   "messages",
-                )}{" "}
-                ·{" "}
-                {countLabel(
-                  candidates.session.toolCallCount,
-                  "tool call",
-                  "tool calls",
                 )}
+                {toolCallsRead &&
+                  ` · ${countLabel(
+                    candidates.session.toolCallCount,
+                    "tool call",
+                    "tool calls",
+                  )}`}
               </span>
             )}
           </div>
@@ -1112,7 +1113,9 @@ export function BrowserHandoffDialog({
                 <p id={toolsHintId}>
                   {hasTools
                     ? "Tool inputs and outputs are redacted and size-capped."
-                    : "This session has no tool calls."}
+                    : toolCallsRead
+                      ? "This session has no tool calls."
+                      : `Handoffs don’t include tool calls from ${sessionSource} sessions.`}
                 </p>
               </div>
               <Switch
@@ -1139,8 +1142,12 @@ export function BrowserHandoffDialog({
                   <p>{submitError.message}</p>
                   <p>
                     {selectedSkills.length > 0
-                      ? "Uncheck a memory or skill, or turn off tool calls, then try again."
-                      : "Uncheck a memory or turn off tool calls, then try again."}
+                      ? toolCallsRead
+                        ? "Uncheck a memory or skill, or turn off tool calls, then try again."
+                        : "Uncheck a memory or skill, then try again."
+                      : toolCallsRead
+                        ? "Uncheck a memory or turn off tool calls, then try again."
+                        : "Uncheck a memory, then try again."}
                   </p>
                 </div>
               </div>

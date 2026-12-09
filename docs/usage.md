@@ -169,7 +169,7 @@ Choose `codex` or `claude` and optionally `desktop`, `terminal`, `warp`, or `ite
 
 Same-tool resume uses native history. A cross-tool handoff exports a Markdown transcript and opens the target app's new-session composer with the prompt and project folder: `codex://threads/new` for Codex and the documented `claude://code/new` link for Claude. Confirm the folder and send the prefilled prompt to start the new conversation. Orka does not create or name an empty Codex rollout before the first message, or convert internal conversation state. A teammate's continuation is promoted durably to a new Orka identity with an owner activity notice. On latest-only services, promotion uses the exact cached source snapshot even if the teammate has since published an update. Hooks detect continuation immediately; scans also catch modified teammate snapshots.
 
-Use **Share handoff link** from a session’s menu to give someone a browser link. Anyone with an unlisted link can view the handoff and download its contents until it expires or you revoke it. On eligible Orka Cloud projects, turn on **Restrict to project members** to require recipients to sign in with a current membership. On services that support attachments, Orka selects up to 50 eligible project skills by default. Use **Select all** or **Clear** in **Project skills**, or change individual selections before creating the link. The handoff prompt lists the selected skills, and **Download ZIP** includes their redacted `SKILL.md` and supporting text files under `skills/`. The archive is reference material.
+Use **Share handoff link** from a session’s menu to give someone a browser link. It works for Claude Code, Codex, Pi, OpenCode and Antigravity sessions; OpenCode and Antigravity links need an updated service and don’t include tool calls. Anyone with an unlisted link can view the handoff and download its contents until it expires or you revoke it. On eligible Orka Cloud projects, turn on **Restrict to project members** to require recipients to sign in with a current membership. On services that support attachments, Orka selects up to 50 eligible project skills by default. Use **Select all** or **Clear** in **Project skills**, or change individual selections before creating the link. The handoff prompt lists the selected skills, and **Download ZIP** includes their redacted `SKILL.md` and supporting text files under `skills/`. The archive is reference material.
 
 Project/resource links require project membership after sign-in. Invites are owner-issued, single-use, and expire after 24 hours. ZIP bundles contain a manifest, hashed file blobs, and an exported transcript for sessions. Import verifies paths, hashes, sizes, and modes before queuing changes.
 
@@ -349,10 +349,13 @@ me items. Each agent still needs your approval before it can read them.
 
 A new Only me session copy stores the readable conversation in a compressed
 format. To include tool calls and results for a specific session, turn on the
-option in its preview. Under **Settings → Profile**, change the default for
-future cloud copies on your account. This preference also applies to team shares
-on services that offer compact team sessions. Existing copies keep their saved
-contents until you explicitly update or remove them.
+option in its preview. Copies of OpenCode and Antigravity sessions never include
+tool calls, so their preview doesn't offer the option. They need an updated
+service, and **Save all as Only me** skips them on an older one. Under
+**Settings → Profile**, change the default for future cloud copies on your
+account. This preference also applies to team shares on services that offer
+compact team sessions. Existing copies keep their saved contents until you
+explicitly update or remove them.
 
 Cloud connections need separate authorization to read your Only me items. A
 saved transcript can give a cloud agent context in a new session. Original

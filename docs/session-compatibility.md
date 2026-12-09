@@ -95,6 +95,15 @@ lists leaves the private collection. Its shared snapshot stays until someone
 deletes it, and deleting a shared OpenCode snapshot leaves the session in
 OpenCode untouched.
 
+**Share handoff link** and **Save as Only me** send the readable conversation.
+Orka doesn't read OpenCode's tool calls, so neither offers to include them. Only
+me copies, including those from **Save all as Only me**, record no consent to
+tool calls. Before it sends a handoff link, Orka checks that the service
+advertises `assistantSources: 1`, and before it saves an Only me copy,
+`openCodeSessions: 1`. With an older service it sends nothing and asks you to
+update the service. **Save all as Only me** skips these sessions and gives the
+same reason.
+
 Share one OpenCode session through the existing snapshot preview. The uploader
 checks for `openCodeSessions: 1`, and an older service leaves the snapshot queued
 on the Mac. Deploy the compatible API and upgrade recipient desktops before
@@ -161,6 +170,11 @@ queued on the Mac. As with OpenCode, upgrade recipient desktops up to 0.3.28 bef
 sharing: their session sync reports an error for each conversation they pull. Antigravity
 conversations are also shared by
 [automatic sharing](#sharing-pi-opencode-and-antigravity-sessions-automatically).
+
+**Share handoff link** and **Save as Only me** work as they do for OpenCode:
+they send the readable conversation without reasoning or tool calls. A handoff
+link needs a service that advertises `assistantSources: 1`, and an Only me copy
+one that advertises `antigravitySessions: 1`.
 
 Antigravity has no way to import a conversation, so Orka never resumes or forks
 one. **Start in Antigravity** continues a conversation, yours or a teammate's,

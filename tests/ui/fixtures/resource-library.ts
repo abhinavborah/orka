@@ -55,12 +55,17 @@ export async function resourceLibraryFixture(
     savingTurnedOff?: boolean;
     /** The project shares sessions with the team automatically. */
     automaticSessions?: boolean;
+    /** The service predates Only me copies of OpenCode and Antigravity sessions. */
+    privateCloudOutdated?: boolean;
+    /** The service refuses the save after the preview. */
+    privateCloudSaveFails?: boolean;
     teamCompactSessions?: boolean;
     teamSessionFiles?: boolean;
     compactTeamPreviewDisabled?: boolean;
     browserHandoffSkills?: boolean;
     browserHandoffProjects?: boolean;
     piSession?: boolean;
+    openCodeSession?: boolean;
     antigravitySession?: boolean;
     /** Adds a teammate's plan from each of Pi, OpenCode and Antigravity. */
     assistantPlans?: boolean;
@@ -245,6 +250,22 @@ export async function resourceLibraryFixture(
                   },
                 ]
               : []),
+            ...(options.openCodeSession && kind === "session"
+              ? [
+                  {
+                    ...resource(
+                      "session",
+                      "opencode",
+                      "Private OpenCode session",
+                      "user",
+                      { local: true, revision: 0 },
+                    ),
+                    kind: "session" as const,
+                    source: "opencode" as const,
+                    logicalPath: "opencode/fixture",
+                  },
+                ]
+              : []),
             resource(kind, "backend", `Backend ${kind} notes`, "user", {
               local: true,
               revision: 0,
@@ -415,6 +436,11 @@ export async function resourceLibraryFixture(
             args.action === "preview-private-cloud"
           ) {
             const input = args.input as Record<string, unknown>;
+            if (
+              options.privateCloudOutdated &&
+              input.resourceId === "session-opencode"
+            )
+              throw "This Orka service doesn’t support Only me copies of OpenCode sessions yet. Update the service and try again.";
             return {
               title: "Private session notes",
               snapshotHash: input.includeToolCalls ? "with-tools" : "no-tools",
@@ -432,6 +458,8 @@ export async function resourceLibraryFixture(
               library.privateSaving = false;
               throw "The project owner turned off Only me saving for this project";
             }
+            if (options.privateCloudSaveFails)
+              throw "This item changed. Review the updated copy before saving.";
             const { resourceId } = args.input as { resourceId: string };
             library.privateItems = [...library.privateItems, resourceId];
             return { id: resourceId, revision: 1 };

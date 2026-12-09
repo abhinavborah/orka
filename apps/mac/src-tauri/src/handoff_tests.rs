@@ -154,28 +154,31 @@ fn save_project(f: &mut Fixture, governed: bool) {
 
 /// A synced session snapshot owned by this account, with its native identity.
 fn stored_session(f: &Fixture, source: &str, records: &[Value]) -> (String, String) {
+    stored_session_as(f, source, records, &uuid::Uuid::new_v4().to_string())
+}
+
+fn stored_session_as(f: &Fixture, source: &str, records: &[Value], id: &str) -> (String, String) {
     let native_id = match source {
         "codex" => records[0]["payload"]["id"].as_str(),
-        "pi" => records[0]["id"].as_str(),
+        "pi" | "opencode" | "antigravity" => records[0]["id"].as_str(),
         _ => records[0]["sessionId"].as_str(),
     }
     .unwrap()
     .to_owned();
     let bytes = native::encode(records);
     let hash = db::blob(&bytes).unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
     let resource = json!({"resourceId":id,"projectId":f.project["id"],"kind":"session","source":source,"title":format!("{source} handoff session"),"logicalPath":format!("{source}/{id}"),"owner":db::get(&f.db,"user").unwrap(),"revision":1,"deleted":false,"files":[{"path":"session.jsonl","hash":hash,"size":bytes.len()}]});
     let project = f.project["id"].as_str().unwrap();
-    db::upsert(&f.db, "resources", &id, project, &resource).unwrap();
+    db::upsert(&f.db, "resources", id, project, &resource).unwrap();
     db::upsert(
         &f.db,
         "bindings",
-        &id,
+        id,
         project,
         &json!({"nativeId":native_id,"base":resource,"paths":[]}),
     )
     .unwrap();
-    (id, native_id)
+    (id.to_owned(), native_id)
 }
 
 fn shared_memory(f: &Fixture, name: &str, content: &str) -> String {
@@ -2988,4 +2991,635 @@ fn handoff_links_are_redacted_from_the_outgoing_snapshot() {
         crate::session_redaction::SessionRedactor::text(&unrelated),
         unrelated
     );
+}
+
+/// A short readable session from each source. The OpenCode and Antigravity
+/// sessions also hold every kind of record their reader leaves out, each
+/// marked "hidden".
+fn source_records(source: &str) -> Vec<Value> {
+    let cwd = "/tmp/handoff-project";
+    let id = uuid::Uuid::new_v4().to_string();
+    match source {
+        "claude" => {
+            claude_records(&[
+                user(json!("Continue")),
+                assistant(json!([{"type":"text","text":"Ok"}])),
+            ])
+            .1
+        }
+        "codex" => vec![
+            json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Continue"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Ok"}]}}),
+        ],
+        "pi" => vec![
+            json!({"type":"session","version":3,"id":id,"cwd":cwd}),
+            json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"Tune the parser"}}),
+            json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"Reading it"},{"type":"toolCall","id":"p1","name":"read","arguments":{"path":"parser.rs"}}]}}),
+            json!({"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","toolCallId":"p1","toolName":"read","content":[{"type":"text","text":"parser source"}],"isError":false}}),
+            json!({"type":"message","id":"d","parentId":"c","message":{"role":"assistant","content":[{"type":"text","text":"Parser tuned"}]}}),
+        ],
+        "opencode" => {
+            let id = format!("ses_{}", id.replace('-', ""));
+            vec![
+                json!({"type":"opencode.session","version":1,"id":id,"cwd":cwd,"info":{"id":id,"title":"Fix login","location":{"directory":cwd}}}),
+                json!({"type":"opencode.message","message":{"id":"msg_1","type":"system","text":"Hidden system prompt"}}),
+                json!({"type":"opencode.message","message":{"id":"msg_2","type":"synthetic","text":"Hidden goal prompt"}}),
+                json!({"type":"opencode.message","message":{"id":"msg_3","type":"user","text":"Fix the login form"}}),
+                json!({"type":"opencode.message","message":{"id":"msg_4","type":"assistant","content":[
+                    {"type":"reasoning","text":"Hidden reasoning"},
+                    {"type":"tool","tool":"read","input":{"filePath":"hidden-argument.ts"},"output":"Hidden output"},
+                    {"type":"text","text":"Fixed the form"},
+                ]}}),
+                json!({"type":"opencode.message","message":{"id":"msg_5","type":"idle","outcome":"succeeded"}}),
+            ]
+        }
+        "antigravity" => vec![
+            json!({"type":"antigravity.conversation","version":1,"id":id,"cwd":cwd,"surface":"cli","title":"Build the parser"}),
+            json!({"type":"antigravity.step","index":0,"stepType":14,"role":"user","text":"Build the parser"}),
+            json!({"type":"antigravity.step","index":1,"stepType":15,"role":"assistant","thinking":"Hidden reasoning"}),
+            json!({"type":"antigravity.step","index":2,"stepType":8,"role":"tool","tool":{"name":"hidden_view_file","arguments":"{\"path\":\"hidden-argument.rs\"}"}}),
+            json!({"type":"antigravity.step","index":3,"stepType":15,"role":"assistant","text":"Parser built","thinking":"Hidden thinking"}),
+        ],
+        _ => unreachable!("{source}"),
+    }
+}
+
+fn readable_turns(turns: &[Value]) -> Vec<(&str, &str)> {
+    turns
+        .iter()
+        .filter(|turn| turn["text"] != "")
+        .map(|turn| {
+            (
+                turn["role"].as_str().unwrap(),
+                turn["text"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn tool_calls(turns: &[Value]) -> usize {
+    turns
+        .iter()
+        .map(|turn| turn["tools"].as_array().map_or(0, Vec::len))
+        .sum()
+}
+
+const ASSISTANT_TURNS: [(&str, [(&str, &str); 2]); 2] = [
+    (
+        "opencode",
+        [
+            ("user", "Fix the login form"),
+            ("assistant", "Fixed the form"),
+        ],
+    ),
+    (
+        "antigravity",
+        [("user", "Build the parser"), ("assistant", "Parser built")],
+    ),
+];
+
+#[test]
+fn opencode_and_antigravity_handoffs_send_only_the_readable_conversation() {
+    let mut f = Fixture::new();
+    signed_in(&mut f, "https://handoffs.example");
+    save_project(&mut f, false);
+    for (source, expected) in ASSISTANT_TURNS {
+        let (session, _) = stored_session(&f, source, &source_records(source));
+        let candidates = handoffs::candidates_with(&f.db, &session, None, false).unwrap();
+        assert_eq!(candidates["session"]["source"], source);
+        assert_eq!(candidates["session"]["messageCount"], 2, "{source}");
+        // Orka reads no tool calls from these sources.
+        assert_eq!(candidates["session"]["toolCallCount"], 0, "{source}");
+        for include_tools in [false, true] {
+            let prepared = prepare(&session, json!({"includeToolCalls":include_tools}));
+            assert_eq!(prepared.body["source"], source);
+            // The service would label the link as including tool calls.
+            assert_eq!(prepared.body["includeToolCalls"], false, "{source}");
+            let turns = turns_of(&prepared);
+            assert_eq!(readable_turns(&turns), expected, "{source}");
+            assert_eq!(turns.len(), 2, "{source}");
+            assert_eq!(tool_calls(&turns), 0, "{source}");
+            assert_eq!((prepared.messages, prepared.tools), (2, 0), "{source}");
+            let text = prepared.body.to_string().to_lowercase();
+            assert!(!text.contains("hidden"), "{source}: {text}");
+        }
+    }
+}
+
+fn capabilities(assistant_sources: bool) -> (String, u16, Value) {
+    let mut capabilities = json!({"piSessions":1,"openCodeSessions":1,"antigravitySessions":1});
+    if assistant_sources {
+        capabilities["assistantSources"] = json!(1);
+    }
+    ("GET /v2/projects/capabilities".into(), 200, capabilities)
+}
+
+fn handoff_receipt(browser: &str) -> (String, u16, Value) {
+    (
+        "POST /v2/handoffs".into(),
+        201,
+        json!({"id":uuid::Uuid::new_v4().to_string(),"url":format!("{browser}/handoff/{}", "c".repeat(64)),"createdAt":"2026-12-09T00:00:00Z","expiresAt":"2026-12-16T00:00:00Z"}),
+    )
+}
+
+#[tokio::test]
+async fn opencode_and_antigravity_handoffs_are_sent_only_to_a_service_that_stores_them() {
+    let mut f = Fixture::new();
+    let browser = "http://localhost:3000";
+    for (source, expected) in ASSISTANT_TURNS {
+        // Without browser handoffs, nothing else is asked.
+        let service = Service::start(
+            vec![
+                (
+                    "GET /v2/instance".into(),
+                    200,
+                    json!({"version":1,"auth":{"browserOrigin":browser}}),
+                ),
+                capabilities(true),
+            ],
+            None,
+        )
+        .await;
+        let mut input = signed_in(&mut f, &service.url);
+        save_project(&mut f, false);
+        input["sessionId"] = json!(stored_session(&f, source, &source_records(source)).0);
+        review(&f.db, &mut input);
+        assert_eq!(
+            handoffs::create(input).await.unwrap_err(),
+            handoffs::UNSUPPORTED
+        );
+        assert_eq!(service.routes(), vec!["GET /v2/instance"]);
+
+        // A service that predates `assistantSources` would fail this insert
+        // with a server error, so the handoff is not sent. Once the service
+        // is updated, the same request goes through.
+        let service = Service::start(
+            vec![
+                instance(browser),
+                capabilities(false),
+                capabilities(true),
+                handoff_receipt(browser),
+            ],
+            None,
+        )
+        .await;
+        let mut input = signed_in(&mut f, &service.url);
+        input["sessionId"] = json!(stored_session(&f, source, &source_records(source)).0);
+        input["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+        review(&f.db, &mut input);
+        let error = handoffs::create_outcome(input.clone()).await.unwrap_err();
+        assert_eq!(
+            error.message,
+            format!(
+                "This Orka service doesn’t support browser handoffs from {} sessions yet. Update the service and try again.",
+                crate::agent_sessions::name(source)
+            )
+        );
+        assert_eq!(error.kind, "general");
+        assert!(!error.preserve_request_id);
+        assert_eq!(
+            service.routes(),
+            vec!["GET /v2/instance", "GET /v2/projects/capabilities"]
+        );
+        assert!(service.raw_bodies("POST /v2/handoffs").is_empty());
+        assert!(f.outbox().is_empty());
+
+        let created = handoffs::create(input).await.unwrap();
+        assert_eq!(created["messageCount"], 2);
+        assert_eq!(created["toolCallCount"], 0);
+        assert_eq!(
+            service.routes()[2..],
+            [
+                "GET /v2/instance",
+                "GET /v2/projects/capabilities",
+                "POST /v2/handoffs"
+            ]
+        );
+        let body = service.body("POST /v2/handoffs").unwrap();
+        assert_eq!(body["source"], source);
+        assert_eq!(readable_turns(body["turns"].as_array().unwrap()), expected);
+        assert!(f.outbox().is_empty());
+
+        // A service without the capabilities endpoint needs the same update.
+        // Any other failure reads as it does for the instance request.
+        let boom = || json!({"error":"boom"});
+        for (routes, message) in [
+            (
+                vec![instance(browser)],
+                format!(
+                    "This Orka service doesn’t support browser handoffs from {} sessions yet. Update the service and try again.",
+                    crate::agent_sessions::name(source)
+                ),
+            ),
+            (
+                vec![
+                    instance(browser),
+                    ("GET /v2/projects/capabilities".into(), 500, boom()),
+                ],
+                "500: boom".to_owned(),
+            ),
+            (
+                vec![("GET /v2/instance".into(), 500, boom())],
+                "500: boom".to_owned(),
+            ),
+        ] {
+            let service = Service::start(routes, None).await;
+            let mut input = signed_in(&mut f, &service.url);
+            input["sessionId"] = json!(stored_session(&f, source, &source_records(source)).0);
+            review(&f.db, &mut input);
+            let error = handoffs::create_outcome(input).await.unwrap_err();
+            assert_eq!(error.message, message, "{source}");
+            assert!(!error.preserve_request_id, "{source}");
+            assert!(service.raw_bodies("POST /v2/handoffs").is_empty());
+            assert!(f.outbox().is_empty());
+        }
+    }
+
+    // Claude, Codex and Pi handoffs never ask for the capability.
+    for source in ["claude", "codex", "pi"] {
+        let service = Service::start(
+            vec![
+                instance(browser),
+                capabilities(false),
+                handoff_receipt(browser),
+            ],
+            None,
+        )
+        .await;
+        let mut input = signed_in(&mut f, &service.url);
+        input["sessionId"] = json!(stored_session(&f, source, &source_records(source)).0);
+        review(&f.db, &mut input);
+        handoffs::create(input).await.unwrap();
+        assert_eq!(
+            service.routes(),
+            vec!["GET /v2/instance", "POST /v2/handoffs"],
+            "{source}"
+        );
+        assert_eq!(service.body("POST /v2/handoffs").unwrap()["source"], source);
+    }
+}
+
+#[tokio::test]
+async fn only_me_copies_keep_the_readable_pi_opencode_and_antigravity_conversation() {
+    const SAVE: &str = "POST /v2/cloud/private-items?metadata=1";
+    let mut f = Fixture::new();
+    let service = Service::start(
+        vec![
+            (SAVE.into(), 200, json!({"revision":1})),
+            capabilities(false),
+        ],
+        None,
+    )
+    .await;
+    let mut input = signed_in(&mut f, &service.url);
+    save_project(&mut f, false);
+    input["projectId"] = f.project["id"].clone();
+    for (source, expected) in [
+        (
+            "pi",
+            vec![
+                ("user", "Tune the parser"),
+                ("assistant", "Reading it"),
+                ("assistant", "Parser tuned"),
+            ],
+        ),
+        ("opencode", ASSISTANT_TURNS[0].1.to_vec()),
+        ("antigravity", ASSISTANT_TURNS[1].1.to_vec()),
+    ] {
+        let (session, _) = stored_session(&f, source, &source_records(source));
+        input["resourceId"] = json!(session);
+        for include_tools in [false, true] {
+            input["includeToolCalls"] = json!(include_tools);
+            // The service has no copy yet.
+            let preview = crate::private_cloud::run("preview-private-cloud", &input)
+                .await
+                .unwrap();
+            assert_eq!(preview["saved"], false, "{source}");
+            input["snapshotHash"] = preview["snapshotHash"].clone();
+            input["expectedRevision"] = preview["expectedRevision"].clone();
+            let saved = crate::private_cloud::run("save-private-cloud", &input)
+                .await
+                .unwrap();
+            assert_eq!(saved["revision"], 1);
+            let body: Value =
+                serde_json::from_slice(service.raw_bodies(SAVE).last().unwrap()).unwrap();
+            assert_eq!(body["id"], session);
+            assert_eq!(body["kind"], "session");
+            assert_eq!(body["expectedRevision"], 0);
+            // Only a source whose tool calls Orka reads can record consent for them.
+            let with_tools = include_tools && source == "pi";
+            assert_eq!(
+                body["toolDetailsConsent"] == "selected",
+                with_tools,
+                "{source}"
+            );
+            // What the service validates, stores and serves back to the person.
+            let content = &body["content"];
+            assert_eq!(content["format"], "orka-transcript-v1");
+            assert_eq!(content["provider"], source);
+            assert_eq!(content["includeToolCalls"], with_tools, "{source}");
+            let turns = content["turns"].as_array().unwrap();
+            assert_eq!(readable_turns(turns), expected, "{source}");
+            assert_eq!(tool_calls(turns), usize::from(with_tools), "{source}");
+            assert!(
+                !content.to_string().to_lowercase().contains("hidden"),
+                "{source}: {content}"
+            );
+        }
+    }
+    let count = |wanted: &str| {
+        service
+            .routes()
+            .iter()
+            .filter(|route| route.as_str() == wanted)
+            .count()
+    };
+    assert_eq!(count(SAVE), 6);
+    // Every save asks, as do previews of the copies that need a newer service.
+    assert_eq!(count("GET /v2/projects/capabilities"), 10);
+}
+
+/// A service from before `openCodeSessions` and `antigravitySessions` answers
+/// these copies with a raw 400, so nothing is sent to it.
+#[tokio::test]
+async fn only_me_copies_of_opencode_and_antigravity_need_a_service_that_accepts_them() {
+    const SAVE: &str = "POST /v2/cloud/private-items?metadata=1";
+    let older = (
+        "GET /v2/projects/capabilities".to_owned(),
+        200,
+        json!({"piSessions":1,"selectedSharing":1}),
+    );
+    let mut f = Fixture::new();
+    for routes in [vec![older.clone()], Vec::new()] {
+        let service = Service::start(routes, None).await;
+        let mut input = signed_in(&mut f, &service.url);
+        save_project(&mut f, false);
+        input["projectId"] = f.project["id"].clone();
+        for source in ["opencode", "antigravity"] {
+            input["resourceId"] = json!(stored_session(&f, source, &source_records(source)).0);
+            let message = format!(
+                "This Orka service doesn’t support Only me copies of {} sessions yet. Update the service and try again.",
+                crate::agent_sessions::name(source)
+            );
+            for action in ["preview-private-cloud", "save-private-cloud"] {
+                let error = crate::private_cloud::run(action, &input).await.unwrap_err();
+                assert_eq!(error, message, "{source} {action}");
+            }
+        }
+        assert!(service.raw_bodies(SAVE).is_empty());
+        assert!(service
+            .routes()
+            .iter()
+            .all(|route| route == "GET /v2/projects/capabilities"));
+    }
+}
+
+/// Only OpenCode and Antigravity copies read a missing capabilities endpoint
+/// as an older service. Any other save, and Save all, stop as for any failed
+/// read, so nothing goes out without its project.
+#[tokio::test]
+async fn a_missing_capabilities_endpoint_stops_other_only_me_saves() {
+    const SAVE: &str = "POST /v2/cloud/private-items?metadata=1";
+    let mut f = Fixture::new();
+    let service = Service::start(
+        vec![
+            (
+                "GET /v2/cloud/private-items?limit=100&cursor=".into(),
+                200,
+                json!({"items":[]}),
+            ),
+            (SAVE.into(), 200, json!({"revision":1})),
+        ],
+        None,
+    )
+    .await;
+    let mut input = signed_in(&mut f, &service.url);
+    save_project(&mut f, false);
+    input["projectId"] = f.project["id"].clone();
+    for source in ["claude", "codex", "opencode"] {
+        input["resourceId"] = json!(stored_session(&f, source, &source_records(source)).0);
+        let saved = if source == "opencode" {
+            crate::private_cloud::run("preview-private-cloud", &input).await
+        } else {
+            let preview = crate::private_cloud::run("preview-private-cloud", &input)
+                .await
+                .unwrap();
+            input["snapshotHash"] = preview["snapshotHash"].clone();
+            input["expectedRevision"] = preview["expectedRevision"].clone();
+            crate::private_cloud::run("save-private-cloud", &input).await
+        };
+        let expected = if source == "opencode" {
+            "This Orka service doesn’t support Only me copies of OpenCode sessions yet. Update the service and try again."
+        } else {
+            "404: Not found"
+        };
+        assert_eq!(saved.unwrap_err(), expected, "{source}");
+    }
+    let owner = input["accountId"].as_str().unwrap();
+    let error =
+        crate::private_cloud::bulk_command("save-all-private-cloud", owner, &service.url, None)
+            .await
+            .unwrap_err();
+    assert_eq!(error, "404: Not found");
+    assert!(service.raw_bodies(SAVE).is_empty());
+}
+
+/// Unshared Pi, OpenCode and Antigravity sessions of the project folder, as
+/// this Mac finds them. Returns their IDs in the order Save all visits them.
+fn local_sessions(f: &Fixture) -> Vec<String> {
+    use crate::antigravity_sessions::tests::{
+        antigravity_index, antigravity_steps, reply, tool, user,
+    };
+    let root = &f.root;
+    for (source, directory) in [
+        ("pi", crate::pi_sessions::directory().unwrap()),
+        ("opencode", crate::opencode_sessions::directory().unwrap()),
+    ] {
+        let mut records = source_records(source);
+        records[0]["cwd"] = json!(root);
+        records[0]["info"]["location"]["directory"] = json!(root);
+        let id = records[0]["id"].as_str().unwrap();
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join(format!("{id}.jsonl")),
+            native::encode(&records),
+        )
+        .unwrap();
+    }
+    let home = f._home.path();
+    let id = uuid::Uuid::new_v4().to_string();
+    antigravity_index(
+        home,
+        "antigravity",
+        &[(&id, "Build the parser", root, "antigravity")],
+    );
+    antigravity_steps(
+        home,
+        "antigravity",
+        &id,
+        &[
+            (14, user("Build the parser")),
+            (15, reply("Parser built", "Hidden thinking")),
+            (
+                8,
+                tool("hidden_view_file", r#"{"path":"hidden-argument.rs"}"#),
+            ),
+        ],
+    );
+    let mut ids: Vec<_> = crate::indexer::discover(&f.db, &f.project, "session")
+        .unwrap()
+        .iter()
+        .map(|entry| entry["resource"]["resourceId"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    assert_eq!(ids.len(), 3);
+    ids
+}
+
+/// Save all skips them with the same reason and still saves the rest. The
+/// account default includes tool calls, which only the Pi copy can use.
+#[tokio::test]
+async fn save_all_skips_opencode_and_antigravity_copies_on_an_older_service() {
+    const SAVE: &str = "POST /v2/cloud/private-items?metadata=1";
+    let mut f = Fixture::new();
+    signed_in(&mut f, "http://127.0.0.1:9");
+    // The project shares sessions automatically, but sync shares none of these.
+    save_project(&mut f, false);
+    let ids = local_sessions(&f);
+    crate::indexer::scan(&f.db, &f.project).unwrap();
+    assert!(f.outbox().is_empty());
+    let provider = |id: &String| {
+        let resource = crate::local_resources::resource(&f.db, id).unwrap();
+        resource["source"].as_str().unwrap().to_owned()
+    };
+    let providers: Vec<_> = ids.iter().map(provider).collect();
+    for (capabilities, saved) in [
+        (json!({"piSessions":1,"selectedSharing":1}), vec!["pi"]),
+        (
+            json!({"piSessions":1,"openCodeSessions":1,"antigravitySessions":1}),
+            vec!["pi", "opencode", "antigravity"],
+        ),
+    ] {
+        let mut routes = vec![
+            (
+                "GET /v2/cloud/private-items?limit=100&cursor=".to_owned(),
+                200,
+                json!({"items":[]}),
+            ),
+            (
+                "GET /v2/cloud/session-preferences".to_owned(),
+                200,
+                json!({"includeToolCalls":true}),
+            ),
+            (
+                "GET /v2/projects/capabilities".to_owned(),
+                200,
+                capabilities,
+            ),
+        ];
+        routes.extend(
+            ids.iter()
+                .zip(&providers)
+                .filter(|(_, provider)| saved.contains(&provider.as_str()))
+                .map(|(id, _)| (SAVE.to_owned(), 200, json!({"id":id,"revision":1}))),
+        );
+        let service = Service::start(routes, None).await;
+        let input = signed_in(&mut f, &service.url);
+        let owner = input["accountId"].as_str().unwrap();
+        let result =
+            crate::private_cloud::bulk_command("save-all-private-cloud", owner, &service.url, None)
+                .await
+                .unwrap();
+        let skipped = ids.len() - saved.len();
+        assert_eq!(result["saved"], saved.len(), "{result}");
+        assert_eq!(result["skipped"], skipped, "{result}");
+        assert_eq!(result["failed"], 0, "{result}");
+        if skipped == 0 {
+            assert!(result.get("serviceUpdate").is_none(), "{result}");
+        } else {
+            assert_eq!(
+                result["serviceUpdate"],
+                "This Orka service doesn’t support Only me copies of Antigravity or OpenCode sessions yet. Update the service and try again."
+            );
+        }
+        let bodies: Vec<Value> = service
+            .raw_bodies(SAVE)
+            .iter()
+            .map(|body| serde_json::from_slice(body).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), saved.len());
+        for body in &bodies {
+            let pi = body["content"]["provider"] == "pi";
+            assert_eq!(body["content"]["includeToolCalls"], pi, "{body}");
+            assert!(body["toolDetailsConsent"].is_null(), "{body}");
+            let text = body["content"].to_string().to_lowercase();
+            assert!(!text.contains("hidden"), "{text}");
+        }
+        // Save all asks once, however many items need it.
+        assert_eq!(
+            service
+                .routes()
+                .iter()
+                .filter(|route| route.as_str() == "GET /v2/projects/capabilities")
+                .count(),
+            1
+        );
+    }
+}
+
+/// Turning off tool calls can't shrink a session whose tool calls Orka doesn't
+/// read, so its errors don't suggest it.
+#[tokio::test]
+async fn handoffs_without_tool_calls_never_suggest_turning_them_off() {
+    let mut f = Fixture::new();
+    let browser = "http://localhost:3000";
+    let service = Service::start(
+        vec![
+            instance(browser),
+            capabilities(true),
+            (
+                "POST /v2/handoffs".into(),
+                413,
+                json!({"error":"Handoff exceeds payload size limit"}),
+            ),
+        ],
+        None,
+    )
+    .await;
+    let mut input = signed_in(&mut f, &service.url);
+    save_project(&mut f, false);
+    for (source, advice) in [
+        (
+            "claude",
+            "Turn off tool calls or attach fewer memories or skills.",
+        ),
+        ("opencode", "Attach fewer memories or skills."),
+        ("antigravity", "Attach fewer memories or skills."),
+    ] {
+        let mut records = source_records(source);
+        let huge = "x".repeat(PAYLOAD_LIMIT);
+        match source {
+            "claude" => records[0]["message"]["content"] = json!(huge),
+            "opencode" => records[3]["message"]["text"] = json!(huge),
+            _ => records[1]["text"] = json!(huge),
+        }
+        let (huge, _) = stored_session(&f, source, &records);
+        let mut huge_input = json!({"sessionId":huge});
+        review(&f.db, &mut huge_input);
+        let error = handoffs::prepare_with(&f.db, &huge_input).err().unwrap();
+        assert!(
+            error.starts_with("This handoff is too large to send"),
+            "{error}"
+        );
+        assert!(error.ends_with(&format!(" {advice}")), "{source}: {error}");
+
+        if source != "claude" {
+            input["sessionId"] = json!(stored_session(&f, source, &source_records(source)).0);
+            input["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+            review(&f.db, &mut input);
+            let error = handoffs::create_outcome(input.clone()).await.unwrap_err();
+            assert_eq!(error.message, handoffs::TOO_LARGE_WITHOUT_TOOLS, "{source}");
+        }
+    }
 }
