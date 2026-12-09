@@ -613,6 +613,8 @@ export async function settingsFixture(
                   "orka.open_session",
                   "orka.inbox",
                   "orka.feedback",
+                  "orka.handoffs.read",
+                  "orka.handoffs.create",
                 ],
                 permissionDescriptions: [
                   "Read local and shared project context.",
@@ -621,6 +623,8 @@ export async function settingsFixture(
                   "Open selected sessions in Codex or Claude.",
                   "Read your Only me and team inbox messages. Write access also allows sending and managing messages.",
                   "Report product issues to Orka administrators when signed in to Orka Cloud.",
+                  "List browser handoffs you own or can access.",
+                  "Publish a browser handoff, including links anyone can open.",
                 ],
                 expiresAt: new Date(Date.now() + 60000).toISOString(),
                 verified: options.pluginRemembered,
