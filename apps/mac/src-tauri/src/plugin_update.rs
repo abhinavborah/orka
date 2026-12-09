@@ -19,6 +19,9 @@ use std::{
 };
 use zip::ZipArchive;
 
+#[path = "opencode_plugin.rs"]
+mod opencode;
+
 const BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/orka-plugin.zip"));
 const MARKETPLACE: &str = "orka-production";
 const PLUGIN_ID: &str = "orka@orka-production";
@@ -45,6 +48,8 @@ enum Status {
     UpdateAvailable,
     UpToDate,
     ManagedElsewhere,
+    /// The assistant's CLI isn't installed where Orka looks for it.
+    NotFound,
     Unavailable,
     Disabled,
     Updated,
@@ -65,13 +70,35 @@ pub struct HostStatus {
     host: Tool,
     status: Status,
     installed_version: Option<String>,
+    /// Why an install or update couldn't finish, written for people.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    /// Paths Orka left as they were because they differ from its copies.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    kept: Vec<String>,
+    /// Orka's setup files are present, so Remove can take them away.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    removable: bool,
+}
+
+impl HostStatus {
+    fn new(host: Tool, status: Status, installed_version: Option<String>) -> Self {
+        Self {
+            host,
+            status,
+            installed_version,
+            message: None,
+            kept: Vec::new(),
+            removable: false,
+        }
+    }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUpdates {
     bundled_version: String,
-    hosts: [HostStatus; 2],
+    hosts: Vec<HostStatus>,
 }
 
 struct Assistant {
@@ -113,11 +140,11 @@ impl Assistant {
     }
 
     fn inspect(&self, root: &Path, bundled: &Version, source: Option<&Version>) -> HostStatus {
-        let mut result = HostStatus {
-            host: self.tool,
-            status: Status::Unavailable,
-            installed_version: None,
-        };
+        let mut result = HostStatus::new(self.tool, Status::Unavailable, None);
+        if self.binary.is_none() {
+            result.status = Status::NotFound;
+            return result;
+        }
         let (args, id_key): (&[&str], _) = match self.tool {
             Tool::Codex => (
                 &["list", "--marketplace", MARKETPLACE, "--json"],
@@ -788,9 +815,10 @@ fn check_or_update(
     };
     let reason =
         blocked.or_else(|| package_install_blocked(root, &mut archive, &version, source.as_ref()));
-    let mut hosts = assistants
-        .each_ref()
-        .map(|assistant| assistant.inspect_installation(root, &version, source.as_ref(), reason));
+    let mut hosts: Vec<_> = assistants
+        .iter()
+        .map(|assistant| assistant.inspect_installation(root, &version, source.as_ref(), reason))
+        .collect();
     if update
         && hosts.iter().any(|host| {
             matches!(
@@ -841,7 +869,13 @@ fn plugin_updates(update: bool) -> Result<PluginUpdates> {
             tool,
             binary: native::binary(binary).ok(),
         });
-    check_or_update(&root, &assistants, update, packaged_install_blocked())
+    let blocked = packaged_install_blocked();
+    let mut updates = check_or_update(&root, &assistants, update, blocked)?;
+    updates.hosts.push(match opencode::OpenCode::current() {
+        Ok(opencode) => opencode.check_or_update(update, blocked),
+        Err(_) => HostStatus::new(Tool::OpenCode, Status::Unavailable, None),
+    });
+    Ok(updates)
 }
 
 #[tauri::command]
@@ -863,7 +897,14 @@ pub async fn install_orka_plugin(host: Tool) -> Result<HostStatus> {
     let binary = match host {
         Tool::Codex => "codex",
         Tool::Claude => "claude",
-        Tool::Pi | Tool::OpenCode | Tool::Antigravity => {
+        Tool::OpenCode => {
+            return tauri::async_runtime::spawn_blocking(|| {
+                Ok(opencode::OpenCode::current()?.install(packaged_install_blocked()))
+            })
+            .await
+            .map_err(|_| "Couldn’t install the Orka plugin. Try again.")?
+        }
+        Tool::Pi | Tool::Antigravity => {
             return Err("This assistant does not support plugin installation here.".into())
         }
     };
@@ -876,6 +917,39 @@ pub async fn install_orka_plugin(host: Tool) -> Result<HostStatus> {
     })
     .await
     .map_err(|_| "Couldn’t install the Orka plugin. Try again.")?
+}
+
+/// Removes what Orka installed for OpenCode. Codex and Claude Code manage
+/// their plugins themselves.
+#[tauri::command]
+pub async fn remove_orka_plugin(host: Tool) -> Result<HostStatus> {
+    if host != Tool::OpenCode {
+        return Err("This assistant does not support plugin removal here.".into());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        // Like installing, removing the one global setup is the default profile's.
+        if packaged_install_blocked() == Some(Status::DefaultProfileRequired) {
+            return Err("Open the default Orka profile to remove the plugin.".into());
+        }
+        opencode::OpenCode::current()?.remove()
+    })
+    .await
+    .map_err(|_| "Couldn’t remove the Orka plugin. Try again.")?
+}
+
+/// Runs an OpenCode setup operation as Settings does, without the packaged
+/// app checks, for acceptance runs of a debug build in an isolated home.
+#[cfg(debug_assertions)]
+pub fn test_opencode(operation: &str) -> Result<Value> {
+    let opencode = opencode::OpenCode::current()?;
+    let status = match operation {
+        "status" => opencode.inspect(None),
+        "install" => opencode.install(None),
+        "update" => opencode.check_or_update(true, None),
+        "remove" => opencode.remove()?,
+        _ => return Err("Unknown OpenCode operation".into()),
+    };
+    serde_json::to_value(status).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

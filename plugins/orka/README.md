@@ -23,7 +23,7 @@ The bridge forwards requests over a private, profile-local Unix socket. It does 
 ## Connect
 
 1. Install an updated Orka desktop and sign in normally. The service must advertise `desktopConnector: 1` at `/v2/instance` for shared tools.
-2. In the default Orka profile, open **Settings → Connections** and select **Install** next to the assistant you want to set up. If prompted to update the local plugin package first, select **Update Orka Plugin**, then install. Reopen the assistant when installation completes. For Pi, OpenCode or Antigravity, follow its connection steps: [Pi](#connect-pi), [OpenCode](#connect-opencode), [Antigravity](#connect-antigravity).
+2. In the default Orka profile, open **Settings → Connections** and select **Install** next to the assistant you want to set up. If prompted to update the local plugin package first, select **Update Orka Plugin**, then install. Reopen the assistant when installation completes. OpenCode has its own steps in [Connect OpenCode](#connect-opencode). For Pi or Antigravity, follow its connection steps: [Pi](#connect-pi), [Antigravity](#connect-antigravity).
 3. When a verified assistant connects for the first time, Orka opens the approval dialog. Review the account and service, then choose **Allow connection**. All requested permissions are selected. Use **Advanced permissions** to turn off access before approving. Other setups can open **Settings → Connections → Review request**.
 
 Orka remembers the selected access for Codex, Claude Code, Claude, OpenCode and Antigravity when macOS verifies the app's signing identity. Reopening a verified assistant restores those same permissions for the same Orka account and service. Other setups can still connect with approval for the running assistant. If a returning verified assistant needs attention, Orka shows a quiet toast with a link to **Connections**. Existing process-only approvals stay valid for their original connection. Review one fresh request to save access across restarts.
@@ -34,7 +34,7 @@ Orka remembers the selected access for Codex, Claude Code, Claude, OpenCode and 
 
 ### Update from Orka desktop
 
-Open **Settings → Connections** and select **Update Orka Plugin** when an update is available. Orka applies the package bundled with your desktop build to existing Codex and user-scope Claude Code installs from Orka’s local `orka-production` marketplace. This works wherever Orka is installed and requires the assistant’s plugin-management CLI to be available. Packages up to 0.3.3 that point at `/Applications/Orka.app` are updated to the bundled resolver.
+Open **Settings → Connections** and select **Update Orka Plugin** when an update is available. Orka applies the package bundled with your desktop build to existing Codex and user-scope Claude Code installs from Orka’s local `orka-production` marketplace, and to the OpenCode setup it installed. This works wherever Orka is installed and requires the assistant’s plugin-management CLI to be available. Packages up to 0.3.3 that point at `/Applications/Orka.app` are updated to the bundled resolver.
 
 After the update, reopen the assistants shown as updated to load the new skills. For a disabled Codex plugin, enable it in Codex if you want Orka to update it. Claude Code keeps its current enabled or disabled state. Installs from other sources can be updated through their original marketplace.
 
@@ -60,18 +60,30 @@ Pi can fetch existing shared memories, skills, and sessions. It can load install
 
 ## Connect OpenCode
 
-Use OpenCode 2.4 or later. Sign in to Orka desktop first, then register the bridge in your global OpenCode configuration:
+Use OpenCode 2.4 or later, either the `opencode` CLI or the OpenCode desktop app. Sign in to Orka desktop first. In the default Orka profile, open **Settings → Connections** and select **Install** next to OpenCode. That one action:
+
+- writes Orka's context plugin to `plugins/orka/index.ts` in OpenCode's global configuration folder (`$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`), with an `orka-hook.json` file beside it that names the Orka app and profile;
+- registers the bridge by running the OpenCode CLI's own `mcp add --global orka`, unless an `orka` server is already configured. An `orka` server that runs Orka from an earlier location, such as before you moved the app, is registered again for the current one;
+- copies the workflow skills into `skills/` in the same folder, where only OpenCode loads them.
+
+Orka never edits OpenCode's configuration files itself and never reads OpenCode's database. Installing again leaves an unchanged setup alone. If only the OpenCode desktop app is installed, Orka uses the CLI inside it. Reopen OpenCode. If it doesn't show the `orka` server, restart its background service with `opencode service restart`, or with the app's CLI (`/Applications/OpenCode.app/Contents/Resources/opencode-cli`) if you use the app, which can leave that service running after you quit it. Ask OpenCode to check the Orka connection, then approve the request in Orka under **Settings → Connections → Review request**. Orka recognizes the app and the standalone CLI as OpenCode, so access you approve is remembered for either.
+
+The context plugin gives OpenCode the same automatic context as Claude Code and Codex hooks. On each prompt it asks Orka for matching shared memory and adds it to that message, so later turns and restarts keep it. Subagent sessions are skipped. If Orka is slow or fails, the prompt continues without context after at most three seconds. OpenCode keeps all added context for the life of a session, so Orka adds at most 16,000 bytes to one OpenCode session. After that, OpenCode can still ask the bridge for task-specific context.
+
+**Update Orka Plugin** also refreshes the OpenCode setup, including the app path if Orka has moved. A skill folder that differs from Orka's copy, because you edited it or copied it there yourself, is left as it is, and Orka lists what it kept. **Remove** deletes the files Orka wrote, except any you have changed since, and lists what it left. OpenCode has no command that removes an MCP server, so the `orka` entry stays in your OpenCode configuration until you delete it there. If you delete it yourself, Orka leaves it deleted: OpenCode still shows as up to date and **Install** isn't offered. To add it back, select **Remove**, then **Install**.
+
+`skills/` and `plugins/` can be links to folders you own, as dotfile setups often make them, but not into a folder another assistant reads, such as `~/.agents/skills`, `~/.claude` or `~/.codex`, where Orka's OpenCode skills would load in that assistant too. Orka doesn't follow any other link in its folders. If one is in the way, **Install** and **Remove** say which one to move away. **Remove** still deletes the files it can reach and keeps its record of the rest, so you can select **Remove** again after you move that link.
+
+If you followed earlier instructions that copied Orka's skills into `~/.agents/skills/`, delete those `orka-*` folders after installing. Codex reads that folder too, and OpenCode would otherwise load both copies.
+
+**Install** is the supported way to add the skills and automatic context, because Orka keeps track of the files it writes under its own names. If you can't use it, for example with a named Orka profile, you can register just the bridge by hand:
 
 ```sh
 opencode mcp add --global orka -- \
   /Applications/Orka.app/Contents/MacOS/portable-workspace-mac --orka-plugin
 ```
 
-If you installed only the OpenCode desktop app, there is no `opencode` command on your `PATH`. Use the CLI inside the app in its place: `/Applications/OpenCode.app/Contents/Resources/opencode-cli`, or the same path under `~/Applications` if the app is installed there. The app and the standalone CLI read the same configuration and use the same background service. Orka recognizes both as OpenCode, so access you approve is remembered for either.
-
-OpenCode loads skills from `~/.agents/skills/`. To install the workflow skills, extract the Orka plugin ZIP and copy each folder from `orka/skills/` into `~/.agents/skills/`. For a named Orka profile, append `--profile <name>` after `--orka-plugin`. For a different app location, replace the executable path.
-
-Restart OpenCode or its background service (`opencode service restart`). The desktop app can leave that service running after you quit it, so if you use the app, run `service restart` with the app's CLI. Ask OpenCode to check the Orka connection, then approve the request in Orka under **Settings → Connections → Review request**. To remove the setup, delete the `orka` entry from `~/.config/opencode/opencode.json` and the copied skill folders.
+If you installed only the OpenCode desktop app, there is no `opencode` command on your `PATH`, so use `/Applications/OpenCode.app/Contents/Resources/opencode-cli` in its place. For a named Orka profile, append `--profile <name>` after `--orka-plugin`. OpenCode then has Orka's tools, but not the workflow skills or automatic context. Don't copy Orka's skill or plugin files into OpenCode's configuration folder yourself. **Install** keeps a skill folder you copied instead of updating it, and stops if it finds a plugin file Orka didn't write. To remove a manual setup, delete the `orka` entry in `~/.config/opencode/opencode.json`.
 
 ## Connect Antigravity
 
@@ -168,7 +180,7 @@ Use `open_session` only when the user explicitly asks to open a specific session
 node plugins/orka/scripts/package.mjs artifacts/orka-plugin-0.3.4.zip
 ```
 
-This creates one ZIP containing Codex and Claude manifests, a Pi skills package manifest, desktop bridge configurations for each host, the `libexec/orka-mcp` resolver, skills, and assets. Packaging works offline and contains no account credentials. By default the package does not name an app path. Claude Code runs `${CLAUDE_PLUGIN_ROOT}/libexec/orka-mcp` from `.mcp.json`. Codex reads `.codex-plugin/mcp.json`, which runs `./libexec/orka-mcp` with `"cwd": "."`; Codex resolving that `cwd` to the installed plugin root was verified on Codex 0.171.0-alpha. Codex forwards `ORKA_PLUGIN_BIN` and `ORKA_PROFILE` through the config's `env_vars`, so set them in the environment Codex starts from. Other hosts only pass them on if they forward the environment. The resolver lives in `libexec/` because Claude Code adds a plugin's `bin/` to its Bash tool's `PATH`. To bake in one executable instead, for example an isolated development app/profile:
+This creates one ZIP containing Codex and Claude manifests, a Pi skills package manifest, desktop bridge configurations for each host, the `libexec/orka-mcp` resolver, the OpenCode context plugin in `opencode/`, skills, and assets. Packaging works offline and contains no account credentials. By default the package does not name an app path. Claude Code runs `${CLAUDE_PLUGIN_ROOT}/libexec/orka-mcp` from `.mcp.json`. Codex reads `.codex-plugin/mcp.json`, which runs `./libexec/orka-mcp` with `"cwd": "."`; Codex resolving that `cwd` to the installed plugin root was verified on Codex 0.171.0-alpha. Codex forwards `ORKA_PLUGIN_BIN` and `ORKA_PROFILE` through the config's `env_vars`, so set them in the environment Codex starts from. Other hosts only pass them on if they forward the environment. The resolver lives in `libexec/` because Claude Code adds a plugin's `bin/` to its Bash tool's `PATH`. To bake in one executable instead, for example an isolated development app/profile:
 
 ```sh
 node plugins/orka/scripts/package.mjs artifacts/orka-dev.zip /absolute/path/to/orka-desktop demo-profile

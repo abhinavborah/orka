@@ -84,8 +84,13 @@ export async function settingsFixture(
       updateDelay?: number;
       checkError?: boolean;
       installDelay?: number;
-      installError?: boolean | "unavailable";
+      installError?: boolean | "unavailable" | { message: string };
+      installKept?: string[];
       deferInstall?: boolean;
+      removeDelay?: number;
+      removeError?: boolean | string;
+      removeKept?: string[];
+      afterRemoveError?: PluginUpdateStatus["hosts"][number];
     };
     role?: "owner" | "admin" | "member";
     queued?: boolean;
@@ -455,11 +460,13 @@ export async function settingsFixture(
         hosts: [
           { host: "codex", status: "not_installed", installedVersion: null },
           { host: "claude", status: "not_installed", installedVersion: null },
+          { host: "opencode", status: "not_installed", installedVersion: null },
         ],
       },
       pluginUpdateCheckError: options.pluginUpdates?.checkError ?? false,
       pluginUpdateResults: options.pluginUpdates?.results ?? [],
       pluginInstallError: options.pluginUpdates?.installError ?? false,
+      pluginRemoveError: options.pluginUpdates?.removeError ?? false,
       finishPluginInstall,
       deferPluginCheck,
       finishPluginCheck: (check: PluginCheck) => {
@@ -749,6 +756,14 @@ export async function settingsFixture(
                   installedVersion: null,
                 };
               }
+              if (typeof failure === "object") {
+                return {
+                  host: args.host,
+                  status: "install_error",
+                  installedVersion: null,
+                  message: failure.message,
+                };
+              }
               throw "Plugin installation failed";
             }
             const report = controls.pluginUpdateStatus;
@@ -756,6 +771,8 @@ export async function settingsFixture(
               host: args.host,
               status: "installed" as const,
               installedVersion: report.bundledVersion,
+              kept: options.pluginUpdates?.installKept,
+              removable: args.host === "opencode",
             };
             report.hosts = report.hosts.map((entry) =>
               entry.host === args.host
@@ -763,6 +780,34 @@ export async function settingsFixture(
                 : entry,
             );
             return clone(installed);
+          }
+          if (command === "remove_orka_plugin") {
+            await wait(options.pluginUpdates?.removeDelay ?? 0);
+            if (controls.pluginRemoveError) {
+              const failure = controls.pluginRemoveError;
+              controls.pluginRemoveError = false;
+              const left = options.pluginUpdates?.afterRemoveError;
+              const report = controls.pluginUpdateStatus;
+              if (left) {
+                report.hosts = report.hosts.map((entry) =>
+                  entry.host === left.host ? left : entry,
+                );
+              }
+              throw typeof failure === "string"
+                ? failure
+                : new Error("Plugin removal failed");
+            }
+            const removed = {
+              host: args.host,
+              status: "not_installed" as const,
+              installedVersion: null,
+              kept: options.pluginUpdates?.removeKept,
+            };
+            const report = controls.pluginUpdateStatus;
+            report.hosts = report.hosts.map((entry) =>
+              entry.host === args.host ? removed : entry,
+            );
+            return clone(removed);
           }
           if (command === "update_status") {
             const update = clone(controls.update);
