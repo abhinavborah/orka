@@ -1159,6 +1159,77 @@ test("assigns, unassigns, and completes a message using the latest revision", as
   expect(revisions).toEqual([1, 2, 3, 4]);
 });
 
+test("the sidebar counts all open Inbox pages and clears the badge when the queue empties", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await inboxFixture(page, { openPageSize: 1 });
+  const sidebar = page.locator(".sidebar");
+  const inbox = sidebar.getByRole("button", { name: "Inbox", exact: true });
+  const badge = inbox.locator(".project-section-badge");
+  await expect(badge).toHaveText("2 open");
+  await expect(inbox).toHaveAccessibleDescription("2 open messages");
+  await inbox.press("Enter");
+  await expect(inbox).toHaveAttribute("aria-current", "page");
+
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(badge).toBeVisible();
+  await expect(badge).toHaveText("2");
+  await expect(inbox).toHaveAccessibleDescription("2 open messages");
+  const badgeBounds = (await badge.boundingBox())!;
+  const iconBounds = (await inbox.locator("svg").boundingBox())!;
+  expect(badgeBounds.y + badgeBounds.height).toBeLessThanOrEqual(iconBounds.y);
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+
+  const list = page.getByRole("list", { name: "Inbox messages" });
+  await list
+    .getByRole("button", { name: /^Review the onboarding copy/ })
+    .click();
+  await page.getByRole("button", { name: "Assign to me" }).click();
+  await expect(badge).toHaveText("1 open");
+  await expect(inbox).toHaveAccessibleDescription("1 open message");
+
+  await page.getByRole("button", { name: "Back to Inbox" }).click();
+  await list
+    .getByRole("button", { name: /^Pick up the export investigation/ })
+    .click();
+  await page.getByRole("button", { name: "Assign to me" }).click();
+  await expect(badge).toHaveCount(0);
+  await expect(inbox).toHaveAccessibleDescription("");
+});
+
+test("entering Inbox and retrying a failed load also refresh the sidebar count", async ({
+  page,
+}) => {
+  await inboxFixture(page);
+  const inbox = page.getByRole("button", { name: "Inbox", exact: true });
+  const badge = inbox.locator(".project-section-badge");
+  await expect(badge).toHaveText("2 open");
+  await page.evaluate(() => {
+    const { items, readFailures } = (window as unknown as InboxFixture)
+      .inboxState;
+    items.push({
+      ...items[0],
+      id: "f0000000-0000-4000-8000-000000000005",
+      title: "New team handoff",
+    });
+    readFailures.list = "request_failed";
+  });
+  await inbox.click();
+  const retry = page.getByRole("button", { name: "Try again", exact: true });
+  await expect(retry).toBeVisible();
+  await expect(badge).toHaveCount(0);
+  await page.evaluate(() => {
+    delete (window as unknown as InboxFixture).inboxState.readFailures.list;
+  });
+  await retry.click();
+  await expect(badge).toHaveText("3 open");
+  await expect(
+    page.getByRole("button", { name: /^New team handoff/ }),
+  ).toBeVisible();
+});
+
 for (const { change, before, after, metadata: expectedMetadata } of [
   {
     change: "reordering metadata keys",
