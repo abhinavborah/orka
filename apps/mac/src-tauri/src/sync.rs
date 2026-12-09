@@ -1168,8 +1168,19 @@ pub(crate) fn acknowledge_session(
             .ok_or("Missing resource")?;
         let mut binding = indexer::binding(db, id)?;
         if !binding["nativeId"].is_null() {
-            binding["previous"] = binding["base"].clone();
-            binding["base"] = receipt["event"]["resource"].clone();
+            let shared = &receipt["event"]["resource"];
+            let agent = crate::agent_sessions::snapshot_source(&input["resource"]["source"]);
+            // As after a selected share, an OpenCode copy keeps the base it was
+            // opened with: earlier versions delete that base once its mirror
+            // is gone.
+            if !agent || binding["paths"].as_array().is_none_or(Vec::is_empty) {
+                binding["previous"] = binding["base"].clone();
+                binding["base"] = shared.clone();
+            }
+            if agent {
+                // A compact snapshot differs from the agent's own session.
+                binding["writeGuard"] = json!(indexer::manifest_hash(&shared["files"]));
+            }
             db::upsert(db, "bindings", id, project, &binding)?;
         }
     }
@@ -2768,6 +2779,7 @@ impl<'a> SyncPass<'a> {
             .ok_or("Configure the service")?
             .to_string();
         let capabilities = register_device(owner, &origin, &device).await?;
+        crate::agent_sessions::remember_service(db, &origin, &capabilities)?;
         let projects = api_as(owner, "GET", crate::projects::CATALOG_PATH, None).await?;
         crate::projects::merge_catalog(db, &projects)?;
         let origin = origin.as_str();
@@ -2941,23 +2953,34 @@ impl<'a> SyncPass<'a> {
                 }
                 if automatic_team_session(&q) {
                     if team_session_capabilities.is_none() {
-                        team_session_capabilities = Some(
+                        let capabilities =
                             api_at(owner, &origin, "GET", "/v2/projects/capabilities", None)
-                                .await?,
-                        );
+                                .await?;
+                        crate::agent_sessions::remember_service(db, &origin, &capabilities)?;
+                        team_session_capabilities = Some(capabilities);
+                    }
+                    let capabilities = team_session_capabilities
+                        .as_ref()
+                        .expect("loaded capabilities");
+                    // A Pi, OpenCode or Antigravity session queued while the
+                    // service seemed to store it compacted, but no longer does,
+                    // is dropped rather than sent: the service would answer with
+                    // a server error that holds every project, or store it as a
+                    // full snapshot. It stays private until a scan sees a service
+                    // that stores it.
+                    if !crate::agent_sessions::automatic_accepted(&input["resource"], capabilities)
+                    {
+                        indexer::unqueue_agent_session(
+                            db,
+                            q["project"].as_str().ok_or("Missing project")?,
+                            &input["resource"],
+                        )?;
+                        return Ok(None);
                     }
                     let old_id = q["id"].clone();
-                    if let Some(receipt) = prepare_automatic_team_session(
-                        db,
-                        owner,
-                        &origin,
-                        p,
-                        &mut q,
-                        team_session_capabilities
-                            .as_ref()
-                            .expect("loaded capabilities"),
-                    )
-                    .await?
+                    if let Some(receipt) =
+                        prepare_automatic_team_session(db, owner, &origin, p, &mut q, capabilities)
+                            .await?
                     {
                         return Ok(Some(receipt));
                     }
