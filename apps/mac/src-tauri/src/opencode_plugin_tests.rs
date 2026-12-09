@@ -764,7 +764,7 @@ fn a_linked_skills_folder_never_leads_into_pis_but_may_be_opencodes_own() {
     assert_eq!(
         into_pi.message.unwrap(),
         format!(
-            "Orka won’t write into {}, because it links into ~/.pi/agent, which another assistant also reads. Link it to a different folder, then try again.",
+            "Orka won’t write into {}, because it links into ~/.pi/agent/skills, which another assistant also reads. Link it to a different folder, then try again.",
             s.config.join("skills").display()
         )
     );

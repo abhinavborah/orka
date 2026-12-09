@@ -273,7 +273,7 @@ pub(crate) fn for_tool(name: &str) -> Option<Value> {
                     "title":nullable("string"),
                     "logicalPath":nullable("string"),
                     "revision":{},
-                    "providers":{},
+                    "providers":{"type":"array","items":{"type":"string"},"description":"For a global skill, the assistants that the folders it was found in belong to: codex, claude, opencode, pi or antigravity. An assistant's own folder names only that assistant, even when another assistant also loads it. The shared ~/.agents/skills folder names whichever of codex, opencode, pi and antigravity are installed on this machine, or codex when none is found; antigravity is left out when ~/.gemini/config/skills holds a skill with the same name (the name in its SKILL.md, or its folder name when that is missing), which Antigravity loads instead."},
                     "files":objects(),
                     "snapshotHash":{"type":"string"}
                 }), &["skillId","origin","sourceId","title","logicalPath","files","snapshotHash"])},
@@ -287,7 +287,7 @@ pub(crate) fn for_tool(name: &str) -> Option<Value> {
         "install_skill" => closed(
             json!({
                 "status":{"type":"string","enum":["installed"]},
-                "target":{"type":"string","enum":["project","codex","claude"]},
+                "target":{"type":"string","enum":crate::plugin_operations::install_targets()},
                 "paths":strings(),
                 "files":{"type":"integer","minimum":1},
                 "snapshotHash":{"type":"string"},

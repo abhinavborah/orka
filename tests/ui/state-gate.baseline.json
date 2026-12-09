@@ -378,5 +378,11 @@
   ],
   "settings: Antigravity removal failed with a reason @ compact": [
     "shadow: rgb(37, 37, 37) 0px 0px 0px 1px inset"
+  ],
+  "add global skills: empty scan @ regular": [
+    "radius: 11px"
+  ],
+  "add global skills: empty scan @ compact": [
+    "radius: 11px"
   ]
 }

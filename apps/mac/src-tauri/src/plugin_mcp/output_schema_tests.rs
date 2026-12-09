@@ -72,6 +72,52 @@ fn local_tools_advertise_object_output_schemas_and_shared_tools_do_not() {
 }
 
 #[test]
+fn install_skill_accepts_and_reports_the_same_targets_and_names_each_assistant() {
+    let definitions = tools();
+    let tool = definitions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "install_skill")
+        .unwrap();
+    let targets = json!([
+        "project",
+        "codex",
+        "claude",
+        "opencode",
+        "pi",
+        "antigravity"
+    ]);
+    assert_eq!(tool["inputSchema"]["properties"]["target"]["enum"], targets);
+    assert_eq!(
+        tool["outputSchema"]["properties"]["target"]["enum"],
+        targets
+    );
+    let description = tool["description"].as_str().unwrap();
+    for assistant in ["Codex", "Claude", "OpenCode", "Pi", "Antigravity"] {
+        assert!(
+            description.contains(assistant),
+            "{assistant}: {description}"
+        );
+    }
+}
+
+#[test]
+fn list_local_skills_describes_which_assistants_a_global_skill_names() {
+    let schema = for_tool("list_local_skills").unwrap();
+    let providers = &schema["properties"]["items"]["items"]["properties"]["providers"];
+    let description = providers["description"].as_str().unwrap();
+    for fact in [
+        "codex, claude, opencode, pi or antigravity",
+        "names only that assistant, even when another assistant also loads it",
+        "names whichever of codex, opencode, pi and antigravity are installed on this machine, or codex when none is found",
+        "antigravity is left out when ~/.gemini/config/skills holds a skill with the same name (the name in its SKILL.md, or its folder name when that is missing)",
+    ] {
+        assert!(description.contains(fact), "{fact}: {description}");
+    }
+}
+
+#[test]
 fn helper_fallback_statuses_conform() {
     for value in [
         local_status("busy", BUSY.into()),
