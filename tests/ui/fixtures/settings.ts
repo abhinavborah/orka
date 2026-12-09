@@ -138,6 +138,7 @@ export async function settingsFixture(
     repositoryRecovery?:
       | "repair"
       | "retry"
+      | "owner-verification"
       | "matching-source"
       | "already-connected"
       | "reuse-default-connection"
@@ -830,6 +831,11 @@ export async function settingsFixture(
               return true;
             }
             if (action === "verify-source-folder") {
+              if (options.repositoryRecovery === "owner-verification") {
+                return input.path === "/Projects/desktop"
+                  ? { state: "needs-owner", checkoutRemote: "example/desktop" }
+                  : { state: "verified" };
+              }
               if (
                 options.repositoryRecovery === "retry" &&
                 recoveryChecks++ === 0
