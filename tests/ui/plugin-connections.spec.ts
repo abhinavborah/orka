@@ -52,7 +52,7 @@ const openConnection = async (page: Page) => {
   });
 };
 
-test("desktop consent submits all requested permissions by default", async ({
+test("desktop consent includes product feedback by default", async ({
   page,
 }, info) => {
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
@@ -67,7 +67,7 @@ test("desktop consent submits all requested permissions by default", async ({
   ).toBeVisible();
   await expect(
     dialog.getByText(
-      /Read project context and Inbox messages.*send Inbox messages/,
+      /Read project context and Inbox messages.*send product feedback to Orka administrators/,
     ),
   ).toBeVisible();
   await expect(dialog.locator(".connector-client-tile img")).toHaveAttribute(
@@ -102,6 +102,7 @@ test("desktop consent submits all requested permissions by default", async ({
         "orka.manage",
         "orka.open_session",
         "orka.inbox",
+        "orka.feedback",
       ],
     },
   });
@@ -1166,12 +1167,16 @@ test("connector scopes can narrow consent and approved sessions can be revoked",
   await advanced.focus();
   await page.keyboard.press("Enter");
   const checks = dialog.getByRole("checkbox");
-  await expect(checks).toHaveCount(5);
+  await expect(checks).toHaveCount(6);
   expect(await dialog.locator("footer").boundingBox()).toEqual(footer);
   const inbox = dialog.getByRole("checkbox", {
     name: /read your private cloud and team inbox/i,
   });
   await expect(inbox).toBeChecked();
+  const feedback = dialog.getByRole("checkbox", {
+    name: /report product issues/i,
+  });
+  await expect(feedback).toBeChecked();
   await capture(page, "consent-advanced");
   await expect(checks.nth(0)).toBeDisabled();
   const permission = dialog.locator(".connector-permission").first();
@@ -1179,6 +1184,8 @@ test("connector scopes can narrow consent and approved sessions can be revoked",
   const label = await permission.locator("span").boundingBox();
   expect(label!.x).toBeGreaterThan(box!.x + box!.width);
   expect(Math.abs(label!.y - box!.y)).toBeLessThan(4);
+  await feedback.uncheck();
+  expect(await dialog.locator("footer").boundingBox()).toEqual(footer);
   await inbox.uncheck();
   await inbox.check();
   await expect(inbox).toBeChecked();
