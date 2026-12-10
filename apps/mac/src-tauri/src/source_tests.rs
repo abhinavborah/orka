@@ -1331,6 +1331,29 @@ fn disconnecting_a_worktree_keeps_hooks_its_main_checkout_still_serves() {
 
 #[test]
 #[cfg(unix)]
+fn disconnecting_a_worktree_subfolder_removes_hooks_its_main_checkout_does_not_maintain() {
+    let f = Fixture::new();
+    super::worktree_tests::init(&f.root);
+    let tree = crate::worktrees::home().unwrap().join("sibling");
+    super::worktree_tests::worktree(&f.root, &tree);
+    // The main checkout delivers to the worktree, but writes hooks only at its top folder.
+    let folder = tree.join("nested");
+    fs::create_dir(&folder).unwrap();
+    let other = Uuid::new_v4().to_string();
+    let mut project = f.project.clone();
+    project["id"] = json!(other);
+    project["path"] = json!(folder);
+    db::upsert(&f.db, "projects", &other, &other, &project).unwrap();
+    native::Hooks::install(&folder).unwrap();
+
+    crate::commands::disconnect_project(other).unwrap();
+
+    assert!(!folder.join(".claude/settings.local.json").exists());
+    assert!(!folder.join(".codex/hooks.json").exists());
+}
+
+#[test]
+#[cfg(unix)]
 fn disconnecting_a_folder_reached_through_a_symlink_removes_its_hooks() {
     let f = Fixture::new();
     let (root, disconnect) = connected_folder(&f, false);

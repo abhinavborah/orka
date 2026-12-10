@@ -1492,13 +1492,20 @@ fn folder_in_use(db: &rusqlite::Connection, root: &Path) -> Result<bool> {
     if saved {
         return Ok(true);
     }
-    // A connected main checkout also delivers to its linked worktrees.
+    // A connected main checkout also maintains hooks in its linked worktrees, at the matching
+    // folder only. Same rule as worktree reconcile.
     let sources = crate::worktrees::active_sources(db)?;
     let home = crate::worktrees::home()?;
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     Ok(crate::worktrees::Resolver::new(&sources, &home)
         .resolve(&root)
-        .is_some())
+        .and_then(|route| {
+            let source = Path::new(route.source["path"].as_str()?)
+                .canonicalize()
+                .ok()?;
+            Some(route.equivalent == source)
+        })
+        .unwrap_or(false))
 }
 
 pub async fn disconnect_project_source(id: String, source_id: String) -> Result<()> {
