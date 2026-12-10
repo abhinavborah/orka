@@ -1224,7 +1224,14 @@ fn disconnecting_a_folder_removes_only_orka_hooks() {
 #[cfg(unix)]
 fn disconnecting_a_folder_leaves_hook_files_it_cannot_safely_edit() {
     let owned = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"'/old/orka' --orka-hook claude"}]}]}}"#;
-    for case in ["missing", "malformed", "tracked", "symlinked", "gone"] {
+    for case in [
+        "missing",
+        "malformed",
+        "tracked",
+        "symlinked",
+        "symlinked file",
+        "gone",
+    ] {
         let f = Fixture::new();
         let (root, disconnect) = connected_folder(&f, true);
         let claude = root.join(".claude/settings.local.json");
@@ -1247,6 +1254,12 @@ fn disconnecting_a_folder_leaves_hook_files_it_cannot_safely_edit() {
                 fs::create_dir(&outside).unwrap();
                 fs::write(outside.join("settings.local.json"), owned).unwrap();
                 std::os::unix::fs::symlink(&outside, root.join(".claude")).unwrap();
+                expected = Some(owned);
+            }
+            "symlinked file" => {
+                fs::create_dir_all(claude.parent().unwrap()).unwrap();
+                fs::write(&outside, owned).unwrap();
+                std::os::unix::fs::symlink(&outside, &claude).unwrap();
                 expected = Some(owned);
             }
             "gone" => fs::remove_dir_all(&root).unwrap(),
@@ -1287,4 +1300,48 @@ fn disconnecting_a_folder_keeps_hooks_another_connected_project_uses() {
         );
         assert!(root.join(".codex/hooks.json").is_file());
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn disconnecting_a_worktree_keeps_hooks_its_main_checkout_still_serves() {
+    let f = Fixture::new();
+    super::worktree_tests::init(&f.root);
+    let tree = crate::worktrees::home().unwrap().join("sibling");
+    super::worktree_tests::worktree(&f.root, &tree);
+    let other = Uuid::new_v4().to_string();
+    let mut project = f.project.clone();
+    project["id"] = json!(other);
+    project["path"] = json!(tree);
+    db::upsert(&f.db, "projects", &other, &other, &project).unwrap();
+    let claude = tree.join(".claude/settings.local.json");
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    fs::write(&claude, r#"{"permissions":{"allow":["Bash(ls)"]}}"#).unwrap();
+    native::Hooks::install(&tree).unwrap();
+    let before = fs::read(&claude).unwrap();
+
+    crate::commands::disconnect_project(other).unwrap();
+
+    assert_eq!(fs::read(&claude).unwrap(), before);
+    // The main checkout now delivers to this worktree, which needs the Orka entries to adopt it.
+    crate::worktree_integration::reconcile(&f.db, &crate::host::get().executable().unwrap())
+        .unwrap();
+    assert!(fs::read_to_string(&claude).unwrap().contains("--orka-hook"));
+}
+
+#[test]
+#[cfg(unix)]
+fn disconnecting_a_folder_reached_through_a_symlink_removes_its_hooks() {
+    let f = Fixture::new();
+    let (root, disconnect) = connected_folder(&f, false);
+    native::Hooks::install(&root).unwrap();
+    // The folder moved and left a symlink at the path Orka saved.
+    let moved = root.with_file_name("moved");
+    fs::rename(&root, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &root).unwrap();
+
+    disconnect();
+
+    assert!(!moved.join(".claude/settings.local.json").exists());
+    assert!(!moved.join(".codex/hooks.json").exists());
 }

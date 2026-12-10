@@ -1475,15 +1475,30 @@ fn forget_source_bindings(db: &rusqlite::Connection, project: &str, source: &str
 }
 
 /// Removes Orka's hooks from a disconnected folder, unless a connected source still uses it.
-pub(crate) fn remove_unused_hooks(db: &rusqlite::Connection, root: &Path) -> Result<()> {
-    let used = db::rows(db, "SELECT value FROM projects", &[])?
+/// The disconnect is already saved, so a failure here is only logged.
+pub(crate) fn remove_unused_hooks(db: &rusqlite::Connection, root: &Path) {
+    match folder_in_use(db, root) {
+        Ok(false) => native::Hooks::uninstall(root),
+        Ok(true) => (),
+        Err(error) => eprintln!("Kept hooks in {}: {error}", root.display()),
+    }
+}
+
+fn folder_in_use(db: &rusqlite::Connection, root: &Path) -> Result<bool> {
+    let saved = db::rows(db, "SELECT value FROM projects", &[])?
         .iter()
         .flat_map(views)
         .any(|view| view["path"].as_str().map(Path::new) == Some(root));
-    if !used {
-        native::Hooks::uninstall(root);
+    if saved {
+        return Ok(true);
     }
-    Ok(())
+    // A connected main checkout also delivers to its linked worktrees.
+    let sources = crate::worktrees::active_sources(db)?;
+    let home = crate::worktrees::home()?;
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    Ok(crate::worktrees::Resolver::new(&sources, &home)
+        .resolve(&root)
+        .is_some())
 }
 
 pub async fn disconnect_project_source(id: String, source_id: String) -> Result<()> {
@@ -1508,7 +1523,7 @@ pub async fn disconnect_project_source(id: String, source_id: String) -> Result<
     clear_sync_after(&db, &id, &source_id)?;
     forget_source_bindings(&db, &id, &source_id)?;
     if let Some(root) = root {
-        remove_unused_hooks(&db, &root)?;
+        remove_unused_hooks(&db, &root);
     }
     Ok(())
 }

@@ -1226,9 +1226,11 @@ impl Hooks {
     }
     // Best effort: a file that can't be edited safely must not block a disconnect.
     pub(crate) fn uninstall(root: &Path) {
+        // Resolved as `install` does, so a symlinked parent doesn't hide the folder's own files.
+        let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         for (tool, relative) in Self::FILES {
-            if let Err(error) = Self::uninstall_file(root, tool, relative) {
-                let path = root.join(relative);
+            if let Err(error) = Self::uninstall_file(&base, tool, relative) {
+                let path = base.join(relative);
                 eprintln!("Kept {tool} hooks at {}: {error}", path.display());
             }
         }
@@ -1244,14 +1246,15 @@ impl Hooks {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.to_string()),
         }
+        // Git runs before the read, to keep the window for losing a concurrent edit small.
+        let home = crate::worktrees::home()?;
+        if crate::onboarding::discovery::enclosing_checkout(root, &home).is_some() {
+            crate::git_artifacts::untracked(root, Path::new(relative))?;
+        }
         let mut cfg: Value = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         if !Self::strip_orka(&mut cfg, tool)? {
             return Ok(());
-        }
-        let home = crate::worktrees::home()?;
-        if crate::onboarding::discovery::enclosing_checkout(root, &home).is_some() {
-            crate::git_artifacts::untracked(root, Path::new(relative))?;
         }
         if cfg.as_object().is_some_and(|cfg| cfg.is_empty()) {
             return fs::remove_file(&path).map_err(|e| e.to_string());
