@@ -78,6 +78,11 @@ fn moving_a_verified_source_preserves_its_queue_and_prefers_identity_over_folder
         ],
     )
     .unwrap();
+    let old_claude = f.root.join(".claude/settings.local.json");
+    let user = json!({"permissions":{"allow":["Bash(ls)"]}});
+    fs::create_dir_all(old_claude.parent().unwrap()).unwrap();
+    fs::write(&old_claude, user.to_string()).unwrap();
+    native::Hooks::install(&f.root).unwrap();
     tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(sources::connect_project_sources(
@@ -89,8 +94,16 @@ fn moving_a_verified_source_preserves_its_queue_and_prefers_identity_over_folder
     let repaired = crate::governance::project(&f.db, project_id).unwrap();
     assert_eq!(
         repaired["sources"][0]["path"],
-        fs::canonicalize(renamed).unwrap().to_str().unwrap()
+        fs::canonicalize(&renamed).unwrap().to_str().unwrap()
     );
+    let after: Value = serde_json::from_slice(&fs::read(&old_claude).unwrap()).unwrap();
+    assert_eq!(after, user);
+    assert!(!f.root.join(".codex/hooks.json").exists());
+    for file in [".claude/settings.local.json", ".codex/hooks.json"] {
+        assert!(fs::read_to_string(renamed.join(file))
+            .unwrap()
+            .contains("--orka-hook"));
+    }
     assert_eq!(repaired["sources"][0]["id"], source);
     assert!(repaired["sources"][1]["path"].is_null());
     assert_eq!(f.outbox(), vec![queued]);

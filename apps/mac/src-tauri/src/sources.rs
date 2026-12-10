@@ -1094,6 +1094,7 @@ pub(crate) async fn connect_sources_locked(
     let mut additions = Vec::new();
     let mut newly_connected = Vec::new();
     let mut relocated = Vec::new();
+    let mut old_roots = Vec::new();
     let mut selected = BTreeSet::new();
     for root in roots {
         let name = root
@@ -1222,6 +1223,9 @@ pub(crate) async fn connect_sources_locked(
                 return Err("Disconnect this folder before moving an unverified source.".into());
             }
         }
+        if moved {
+            old_roots.extend(source["path"].as_str().map(PathBuf::from));
+        }
         if let Some(source_id) = source["id"].as_str() {
             if source["path"].is_null() {
                 newly_connected.push(source_id.to_owned());
@@ -1343,6 +1347,9 @@ pub(crate) async fn connect_sources_locked(
             )?;
         }
         tx.commit().map_err(|error| error.to_string())?;
+    }
+    for root in &old_roots {
+        remove_unused_hooks(&db, root);
     }
 
     if let Some((index, owner, origin, remember)) =
@@ -1474,7 +1481,7 @@ fn forget_source_bindings(db: &rusqlite::Connection, project: &str, source: &str
     Ok(())
 }
 
-/// Removes Orka's hooks from a disconnected folder, unless a connected source still uses it.
+/// Removes Orka's hooks from a folder a source has left, unless a connected source still uses it.
 /// The disconnect is already saved, so a failure here is only logged.
 pub(crate) fn remove_unused_hooks(db: &rusqlite::Connection, root: &Path) {
     match folder_in_use(db, root) {

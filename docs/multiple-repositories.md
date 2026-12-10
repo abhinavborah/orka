@@ -60,8 +60,11 @@ remain separate from Orka project membership and context permissions.
 
 Use **Reconnect folder** beside a connected source to confirm its existing folder
 after a replacement or a stale connection warning. This preserves queued changes;
-changing the path still requires disconnecting first. On macOS, new connections
-use the volume's persistent UUID and directory ID, so disk device renumbering does
+changing the path to a folder whose remote Orka can't match to the source still
+requires disconnecting first. Moving a source also removes Orka's hook entries
+from the old folder, under the same rules as disconnecting. On macOS, new
+connections use the volume's persistent UUID and directory ID, so disk device
+renumbering does
 not invalidate them. Older connections upgrade during catalog refresh only while
 their original device and directory IDs still match. If those IDs already differ,
 select the existing folder once to reconnect; Orka does not silently trust it.
