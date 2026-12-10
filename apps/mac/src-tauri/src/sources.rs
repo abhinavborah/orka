@@ -1474,6 +1474,18 @@ fn forget_source_bindings(db: &rusqlite::Connection, project: &str, source: &str
     Ok(())
 }
 
+/// Removes Orka's hooks from a disconnected folder, unless a connected source still uses it.
+pub(crate) fn remove_unused_hooks(db: &rusqlite::Connection, root: &Path) -> Result<()> {
+    let used = db::rows(db, "SELECT value FROM projects", &[])?
+        .iter()
+        .flat_map(views)
+        .any(|view| view["path"].as_str().map(Path::new) == Some(root));
+    if !used {
+        native::Hooks::uninstall(root);
+    }
+    Ok(())
+}
+
 pub async fn disconnect_project_source(id: String, source_id: String) -> Result<()> {
     let _lock = projects::wait_for_lock_async(projects::FOREGROUND_LOCK_WAIT).await?;
     let db = db::open()?;
@@ -1487,6 +1499,7 @@ pub async fn disconnect_project_source(id: String, source_id: String) -> Result<
         1 => return Err("This folder has 1 change waiting to upload. Let it sync, then disconnect the folder.".into()),
         count => return Err(format!("This folder has {count} changes waiting to upload. Let them sync, then disconnect the folder.")),
     }
+    let root = source["path"].as_str().map(PathBuf::from);
     source["path"] = Value::Null;
     source["folderIdentity"] = Value::Null;
     source["verifiedRemoteKey"] = Value::Null;
@@ -1494,6 +1507,9 @@ pub async fn disconnect_project_source(id: String, source_id: String) -> Result<
     db::upsert(&db, "projects", &id, &id, &project)?;
     clear_sync_after(&db, &id, &source_id)?;
     forget_source_bindings(&db, &id, &source_id)?;
+    if let Some(root) = root {
+        remove_unused_hooks(&db, &root)?;
+    }
     Ok(())
 }
 
